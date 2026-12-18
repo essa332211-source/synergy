@@ -1,0 +1,544 @@
+// Early cloud-catalog loader.
+//
+// Injected into <head> by the Pages workflow so the Supabase request starts
+// while the (large) catalog page is still downloading/parsing, instead of
+// only after supabase-sync.js runs at the end of <body>.
+//
+// Behaviour:
+// - A cached copy of the last cloud catalog is kept in localStorage.
+// - On repeat visits we wait at most 450ms for a fresh copy; if the network
+//   is slower than that, the page renders from cache immediately and the
+//   fresh copy is stored for the next visit. No 5-second loading screen and
+//   no mid-session catalog swap.
+// - On a first visit (no cache) we wait up to 3s for the cloud copy, then
+//   fall back to the catalog embedded in the page.
+// - NO auto-update (owner 2026-12-17: «حتى بدون مواد ما بدي أحدث»):
+//   the page NEVER reloads itself, with or without cart items. A new
+//   shell applies on the next manual open, or via the manual rep
+//   update button. Catalog DATA still syncs live without reload.
+(function () {
+  'use strict';
+  if (window.__synergyCloudCatalogPromise) return;
+
+  /* MUST match VERSION in sw.js, bump both together. A stale BUILD
+     here makes every new session reload once (owner 2026-12-16:
+     «عم يطول الموقع ليفتح» — BUILD was v13 vs deployed v33). */
+  var BUILD = 'synergy-sw-v70';
+  window.__synergyBuild = BUILD;
+
+  /* v70 decisive CDN block (owner still stuck 2026-12-18 after
+     fix.html: original «استعادة النسخة الأصلية» placeholder and
+     old brand name = DOMContentLoaded never fired = parser still
+     blocked on the unused jsdelivr Supabase bundle; removing the
+     script node via MutationObserver does not stop a
+     parser-inserted script fetch). This loader runs in <head>
+     BEFORE that tag is parsed, so write a CSP meta now: external
+     scripts are refused instantly by the browser and parsing
+     continues straight to the embedded catalog. Only script-src
+     is restricted: same-origin + inline + blob workers keep
+     working; images/fonts/connections are untouched. */
+  try {
+    if (document.readyState === 'loading' && document.write) {
+      document.write('<meta http-equiv="Content-Security-Policy" ' +
+        'content="script-src \'self\' \'unsafe-inline\' blob:; ' +
+        'worker-src \'self\' blob:">');
+    }
+  } catch (_) {}
+
+  /* Catalog-cache keys that are safe to wipe when repairing a
+     stuck device: regenerable catalog copies only. Rep session,
+     cart, order log, hidden ids and settings are NOT in here. */
+  var CATALOG_CACHE_KEYS = [
+    'synergy_cloud_catalog_cache_v1',
+    'synergy_custom_products_v10',
+    'synergy_custom_products_backup_v1',
+    'synergy_products_saved_at_v1',
+    'synergy_catalog_build_id_v1'
+  ];
+  window.__synergyClearCatalogCache = function () {
+    CATALOG_CACHE_KEYS.forEach(function (k) {
+      try { window.localStorage.removeItem(k); } catch (_) {}
+    });
+  };
+
+  /* NO auto-reload at all (owner 2026-12-17: «حتى بدون مواد
+     ما بدي أحدث»): auto-reload is always blocked, empty cart
+     or not, idle or not. Kept as a named guard so any future
+     code asking gets «blocked». Manual rep update unaffected. */
+  window.__synergyAutoReloadBlocked = function () { return true; };
+
+  /* NO-HANG guard (owner photo 2026-12-18: site stuck on
+     «جارٍ تحضير الكتالوج واستعادة النسخة الأصلية…» on his
+     phone in Syria while it opened fine from the cloud).
+     Diagnosis: the shell loads a parser-blocking Supabase
+     JS bundle from cdn.jsdelivr.net before its inline
+     catalog script. That bundle is unused — the inline
+     catalog_data branch reads a config name that is never
+     set, and supabase-sync.js talks REST directly — but a
+     slow/blocked CDN still freezes parsing before any
+     product renders, and DOMContentLoaded never fires.
+     Defences, smallest first:
+     1. Neutralise that script element the moment the
+        parser inserts it (type=text/plain + remove), so
+        parsing continues to the embedded catalog.
+     2. Register the service worker from <head> instead of
+        waiting for supabase-sync.js at the end of <body>:
+        sw.js answers the unused CDN script with an empty
+        stub instantly and bounds shell fetches, so even a
+        page that starts blocked installs the fix and the
+        next manual open cannot hang the same way.
+     3. Watchdog: if the placeholder is still up after 8s
+        with no cards, swap it for a clear manual retry
+        (never an automatic reload). */
+  try {
+    var killUnusedCdn = function (node) {
+      try {
+        if (!node || node.tagName !== 'SCRIPT') return false;
+        var src = node.getAttribute('src') || '';
+        if (src.indexOf('cdn.jsdelivr.net') === -1 ||
+            src.indexOf('@supabase/supabase-js') === -1) return false;
+        node.type = 'text/plain';
+        node.removeAttribute('src');
+        if (node.parentNode) node.parentNode.removeChild(node);
+        return true;
+      } catch (_) { return false; }
+    };
+    var scanForCdn = function () {
+      try {
+        document.querySelectorAll('script[src]').forEach(killUnusedCdn);
+      } catch (_) {}
+    };
+    scanForCdn();
+    if (window.MutationObserver && document.documentElement) {
+      var cdnObserver = new MutationObserver(function (records) {
+        records.forEach(function (record) {
+          record.addedNodes.forEach(function (node) {
+            if (killUnusedCdn(node)) return;
+            if (node.querySelectorAll) {
+              node.querySelectorAll('script[src]').forEach(killUnusedCdn);
+            }
+          });
+        });
+      });
+      cdnObserver.observe(document.documentElement,
+        { childList: true, subtree: true });
+      var stopCdnWatch = function () {
+        try { cdnObserver.disconnect(); } catch (_) {}
+      };
+      document.addEventListener('DOMContentLoaded', stopCdnWatch);
+      window.setTimeout(stopCdnWatch, 20000);
+    }
+  } catch (_) {}
+  try {
+    if ('serviceWorker' in navigator &&
+        /^https?:$/.test(window.location.protocol)) {
+      navigator.serviceWorker
+        .register('./sw.js', { scope: './', updateViaCache: 'none' })
+        .catch(function () { /* offline is an enhancement */ });
+    }
+  } catch (_) {}
+  try {
+    window.setTimeout(function () {
+      try {
+        var hint = document.getElementById('initialBrowserHintBox');
+        if (!hint) return;
+        if (document.querySelector('.product-card')) return;
+        scanForCdn();
+        hint.innerHTML =
+          '<div style="font-weight:900;font-size:1.05rem;margin-bottom:8px">' +
+          'المواد تأخرت بالظهور</div>' +
+          '<div style="font-size:.88rem;line-height:1.7;margin-bottom:12px">' +
+          'اكبس الزر: بيمسح نسخة الكتالوج العالقة بس (جلستك وسلتك وسجلك ما بينمسّوا) وبيعرض المواد.</div>' +
+          '<button type="button" id="synergyRepairBtn" ' +
+          'style="background:#16a34a;color:#fff;border:0;border-radius:12px;' +
+          'padding:14px 26px;font-size:1.05rem;font-weight:900;cursor:pointer">' +
+          'إصلاح وعرض المواد</button>';
+        var rb = document.getElementById('synergyRepairBtn');
+        if (rb) rb.addEventListener('click', function () {
+          try { window.__synergyClearCatalogCache(); } catch (_) {}
+          try {
+            if ('serviceWorker' in navigator &&
+                navigator.serviceWorker.getRegistrations) {
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                (regs || []).forEach(function (r) {
+                  try { r.unregister(); } catch (_) {}
+                });
+              }).catch(function () {});
+            }
+            if (window.caches && caches.keys) {
+              caches.keys().then(function (names) {
+                (names || []).forEach(function (n) {
+                  try { caches.delete(n); } catch (_) {}
+                });
+              }).catch(function () {});
+            }
+          } catch (_) {}
+          setTimeout(function () {
+            window.location.replace('./?fix=' + Date.now());
+          }, 400);
+        });
+      } catch (_) {}
+    }, 6000);
+  } catch (_) {}
+
+  /* Dark by default (owner 2026-12-17): a visitor with no saved
+     theme choice opens in dark; a saved light choice is respected
+     and never overridden. Runs in <head> (earliest layer we own)
+     so the page paints dark from the first frame, no light flash.
+     Choice detection: our own key first, then any page key whose
+     name mentions theme/dark (the shell's toggle storage). */
+  try {
+    var themeChoice = null;
+    try {
+      var own = localStorage.getItem('synergy_theme_choice_v1');
+      if (own === 'dark' || own === 'light') themeChoice = own;
+      if (!themeChoice) {
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i) || '';
+          if (!/theme|dark/i.test(k)) continue;
+          var v = String(localStorage.getItem(k) || '').toLowerCase();
+          if (v === 'light' || v === 'false' || v === '0') { themeChoice = 'light'; break; }
+          if (v === 'dark' || v === 'true' || v === '1') { themeChoice = 'dark'; break; }
+        }
+      }
+    } catch (_) {}
+    window.__synergyThemeChoice = themeChoice;
+    if (themeChoice !== 'light') {
+      document.documentElement.classList.add('synergy-dark-default');
+      var ds = document.createElement('style');
+      ds.id = 'synergyDarkDefaultStyle';
+      ds.textContent = 'html.synergy-dark-default{background:#0b1220}' +
+        'html.synergy-dark-default body{background:#0b1220}';
+      (document.head || document.documentElement).appendChild(ds);
+      var applyDark = function () {
+        try {
+          if (window.__synergyThemeChoice !== 'light' &&
+              document.body &&
+              !document.body.classList.contains('dark-theme')) {
+            document.body.classList.add('dark-theme');
+          }
+        } catch (_) {}
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', applyDark);
+      } else { applyDark(); }
+    }
+  } catch (_) {}
+
+  /* Site name (owner 2026-12-16: «غير اسم الموقع… سينرجي»):
+     display name is now «سينرجي» only. The page shell lives in a
+     zip, so rename the visible title/header here on every load. */
+  try {
+    document.title = 'سينرجي - كتالوج سينرجي';
+    var rename = function () {
+      document.querySelectorAll('.brand-title').forEach(function (el) {
+        el.childNodes.forEach(function (node) {
+          if (node.nodeType === 3 &&
+              node.textContent.indexOf('سينرجي للتوزيع') !== -1) {
+            node.textContent =
+              node.textContent.replace('سينرجي للتوزيع', 'سينرجي');
+          }
+        });
+      });
+      document.querySelectorAll(
+        '#customerWelcomeStrip strong').forEach(function (el) {
+        if (el.textContent.trim() === 'سينرجي للتوزيع') {
+          el.textContent = 'سينرجي';
+        }
+      });
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', rename);
+    } else {
+      rename();
+    }
+    window.setTimeout(rename, 1500);
+  } catch (_) {}
+
+  var SB_URL = 'https://bxnthcgjqmfsbclgnohc.supabase.co';
+  var SB_KEY = 'sb_publishable_Uz4sLkMCZQACedWAHDoTmg_rSTxwt1e';
+  var CACHE_KEY = 'synergy_cloud_catalog_cache_v1';
+
+  function readCache() {
+    try {
+      var raw = window.localStorage.getItem(CACHE_KEY);
+      if (!raw) return null;
+      if (raw.length > 6000000) {
+        try { window.localStorage.removeItem(CACHE_KEY); } catch (_) {}
+        return null;
+      }
+      var parsed = JSON.parse(raw);
+      var products = parsed && parsed.products;
+      return Array.isArray(products) && products.length ? products : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeCache(products) {
+    try {
+      window.localStorage.setItem(
+        CACHE_KEY,
+        JSON.stringify({ savedAt: Date.now(), products: products })
+      );
+    } catch (_) {
+      // Quota or private-mode failure: retry without embedded data: images,
+      // which are by far the largest part of the payload.
+      try {
+        var slim = products.map(function (p) {
+          if (p && typeof p.image === 'string' && p.image.indexOf('data:') === 0) {
+            var copy = {};
+            for (var k in p) copy[k] = p[k];
+            copy.image = '';
+            return copy;
+          }
+          return p;
+        });
+        window.localStorage.setItem(
+          CACHE_KEY,
+          JSON.stringify({ savedAt: Date.now(), products: slim })
+        );
+      } catch (__) {}
+    }
+  }
+
+  var cached = readCache();
+
+  var freshController = null;
+  try {
+    if (window.AbortController) {
+      freshController = new AbortController();
+      window.setTimeout(function () {
+        try { freshController.abort(); } catch (_) {}
+      }, 8000);
+    }
+  } catch (_) { freshController = null; }
+  var fresh = fetch(SB_URL + '/rest/v1/catalog_state?select=payload&id=eq.main', {
+    method: 'GET',
+    headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY },
+    cache: 'no-store',
+    signal: freshController ? freshController.signal : undefined
+  })
+    .then(function (response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    })
+    .then(function (rows) {
+      var products = rows && rows[0] && rows[0].payload && rows[0].payload.products;
+      if (!Array.isArray(products) || !products.length) return null;
+      /* داريلو hidden by owner 2026-12-17; cloud flag still false,
+         normalize to hidden so every device agrees. Nothing is
+         force-visible anymore (بيكتول follows its cloud flag). */
+      products.forEach(function (p) {
+        if (p && String(p.id) === '1795526297792') p.isHidden = true;
+      });
+      writeCache(products);
+      return products;
+    })
+    .catch(function (error) {
+      if (window.console) console.warn('Supabase catalog startup fallback:', error.message);
+      return null;
+    });
+
+  function after(ms, value) {
+    return new Promise(function (resolve) {
+      setTimeout(function () { resolve(value); }, ms);
+    });
+  }
+
+  window.__synergyCloudCatalogFreshPromise = fresh;
+  /* v70: never hold first render for the cloud. Cached copy (or
+     the embedded catalog) renders immediately; the fresh copy
+     lands in cache and supabase-sync live-syncs data in the
+     background without reload. 300ms grace only so an already-
+     arrived fresh copy wins on a fast connection. */
+  window.__synergyCloudCatalogPromise = cached
+    ? Promise.race([
+        fresh.then(function (products) { return products || cached; }),
+        after(300, cached)
+      ])
+    : Promise.race([fresh, after(300, null)]);
+
+  /* No stale-shell auto-reload (owner 2026-12-17): a newer
+     deployed shell never forces this open page to reload.
+     It applies on the next manual open / manual update. */
+})();
+
+/* --- customer app install prompt (owner 2026-12-16, options 1+3) ---
+   A small, dismissible «ثبّت تطبيق سينرجي» card for customers who have
+   not installed the PWA yet. Android/Chrome uses the native
+   beforeinstallprompt when available; iOS Safari (no such event)
+   gets short Share -> Add to Home Screen instructions. Hidden when
+   already installed/standalone, for 14 days after dismissal, and on
+   rep/admin devices (admin flag or a stored admin session), so rep
+   mode is never covered. Sits above the bottom cart/order bar. */
+(function () {
+  'use strict';
+  try {
+    var DISMISS_KEY = 'synergy_install_dismissed_until';
+    var INSTALLED_KEY = 'synergy_app_installed';
+    var deferredPrompt = null;
+    var card = null;
+    var watchTimer = null;
+
+    function storageGet(key) {
+      try { return window.localStorage.getItem(key); } catch (_) { return null; }
+    }
+    function storageSet(key, value) {
+      try { window.localStorage.setItem(key, value); } catch (_) {}
+    }
+    function isStandalone() {
+      try {
+        return window.matchMedia('(display-mode: standalone)').matches ||
+          window.navigator.standalone === true;
+      } catch (_) { return false; }
+    }
+    function isRepOrAdmin() {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        if (params.get('admin') === '1' ||
+            window.location.hash === '#admin') return true;
+        if (window.sessionStorage.getItem(
+              'synergy_session_unlocked') === 'true') return true;
+        /* A stored admin session means this is the owner/rep device,
+           even while it is showing the customer view. */
+        if (window.localStorage.getItem('synergy_admin_session') ||
+            window.sessionStorage.getItem('synergy_admin_session') ||
+            window.localStorage.getItem(
+              'synergy_supabase_admin_session_v1') ||
+            window.sessionStorage.getItem(
+              'synergy_supabase_admin_session_v1')) return true;
+      } catch (_) {}
+      return false;
+    }
+    function dismissed() {
+      var until = Number(storageGet(DISMISS_KEY) || 0);
+      return until > Date.now();
+    }
+    function eligible() {
+      return !isStandalone() && !isRepOrAdmin() && !dismissed() &&
+        storageGet(INSTALLED_KEY) !== '1' &&
+        window.innerWidth <= 1024;
+    }
+    function isIosSafari() {
+      var ua = window.navigator.userAgent || '';
+      var ios = /iphone|ipad|ipod/i.test(ua) ||
+        (window.navigator.platform === 'MacIntel' &&
+         window.navigator.maxTouchPoints > 1);
+      return ios && /safari/i.test(ua) && !/crios|fxios|edgios/i.test(ua);
+    }
+    function removeCard() {
+      if (card && card.parentNode) card.parentNode.removeChild(card);
+      card = null;
+      if (watchTimer) { window.clearInterval(watchTimer); watchTimer = null; }
+    }
+    function dismiss() {
+      storageSet(DISMISS_KEY,
+        String(Date.now() + 14 * 24 * 60 * 60 * 1000));
+      removeCard();
+    }
+
+    window.addEventListener('beforeinstallprompt', function (event) {
+      event.preventDefault();
+      deferredPrompt = event;
+      maybeShow();
+    });
+    window.addEventListener('appinstalled', function () {
+      storageSet(INSTALLED_KEY, '1');
+      deferredPrompt = null;
+      removeCard();
+    });
+
+    function maybeShow() {
+      if (card || !document.body || !eligible()) return;
+      /* Only invite when installation is actually possible here:
+         a native prompt is ready, or iOS Safari manual steps apply. */
+      if (!deferredPrompt && !isIosSafari()) return;
+
+      card = document.createElement('div');
+      card.id = 'synergyInstallPrompt';
+      card.setAttribute('dir', 'rtl');
+      card.setAttribute('role', 'region');
+      card.setAttribute('aria-label', 'تثبيت تطبيق سينرجي');
+      card.style.cssText =
+        'position:fixed;inset-inline-start:12px;inset-inline-end:12px;' +
+        'bottom:calc(96px + env(safe-area-inset-bottom,0px));' +
+        'max-width:380px;margin-inline:auto;z-index:2147483000;' +
+        'background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,.18);' +
+        'border-radius:16px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.35);' +
+        'font-family:inherit;text-align:start';
+      card.innerHTML =
+        '<div style="display:flex;align-items:center;gap:10px">' +
+          '<img src="./icons/icon-192.png" alt="" width="40" height="40" ' +
+            'style="border-radius:10px;flex:0 0 auto">' +
+          '<div style="flex:1;min-width:0">' +
+             '<strong style="display:block;font-size:15px">تطبيق سينرجي (اختياري)</strong>' +
+            '<span style="display:block;font-size:12.5px;opacity:.85">' +
+              'إذا حابب، ثبّته ليفتح بسرعة من شاشتك الرئيسية. وبتقدر تتصفح وتطلب من المتصفح عادي بدون تثبيت.</span>' +
+          '</div>' +
+          '<button type="button" data-install-close aria-label="إغلاق" ' +
+            'style="background:rgba(255,255,255,.10);border:0;color:#fff;font-size:20px;' +
+            'line-height:1;width:40px;height:40px;min-width:40px;border-radius:12px;cursor:pointer">×</button>' +
+        '</div>' +
+        '<button type="button" data-install-action ' +
+          'style="width:100%;margin-top:10px;background:#f97316;color:#fff;border:0;' +
+          'border-radius:12px;padding:11px 14px;font-size:15px;font-weight:800;cursor:pointer">' +
+          'ثبّت التطبيق</button>' +
+        '<button type="button" data-install-later ' +
+          'style="width:100%;margin-top:8px;background:transparent;color:#fff;' +
+          'border:1px solid rgba(255,255,255,.25);border-radius:12px;' +
+          'padding:10px 14px;font-size:14px;font-weight:700;cursor:pointer">' +
+          'لاحقًا، كمّل من المتصفح</button>' +
+        '<div data-install-help hidden ' +
+          'style="margin-top:10px;font-size:13px;line-height:1.7;opacity:.95">' +
+          'على الآيفون: اضغط زر المشاركة ⤴، ثم اختر ' +
+          '«إضافة إلى الشاشة الرئيسية»، ثم «إضافة».</div>';
+
+      card.querySelector('[data-install-close]')
+        .addEventListener('click', dismiss);
+      card.querySelector('[data-install-later]')
+        .addEventListener('click', dismiss);
+      card.querySelector('[data-install-action]')
+        .addEventListener('click', function () {
+          if (deferredPrompt) {
+            var promptEvent = deferredPrompt;
+            deferredPrompt = null;
+            promptEvent.prompt();
+            if (promptEvent.userChoice &&
+                typeof promptEvent.userChoice.then === 'function') {
+              promptEvent.userChoice.then(function (choice) {
+                if (choice && choice.outcome === 'accepted') {
+                  storageSet(INSTALLED_KEY, '1');
+                  removeCard();
+                } else {
+                  dismiss();
+                }
+              }).catch(function () { dismiss(); });
+            }
+          } else {
+            var help = card.querySelector('[data-install-help]');
+            if (help) help.hidden = false;
+          }
+        });
+
+      document.body.appendChild(card);
+      /* If rep mode turns on while the card is up, take it away. */
+      watchTimer = window.setInterval(function () {
+        if (!eligible()) { removeCard(); return; }
+        /* Never cover the cart/order sheet or any open overlay. */
+        var overlayOpen = document.body.classList
+          .contains('synergy-overlay-open');
+        if (card) card.style.display = overlayOpen ? 'none' : '';
+      }, 500);
+    }
+
+    function start() {
+      window.setTimeout(maybeShow, 2500);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else {
+      start();
+    }
+  } catch (_) {}
+})();

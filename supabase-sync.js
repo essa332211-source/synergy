@@ -1,0 +1,13581 @@
+(function () {
+  'use strict';
+  const SB_URL = 'https://bxnthcgjqmfsbclgnohc.supabase.co';
+  const SB_KEY = 'sb_publishable_Uz4sLkMCZQACedWAHDoTmg_rSTxwt1e';
+  const SESSION_KEY = 'synergy_supabase_admin_session_v1';
+  const BUCKET = 'synergy-catalog';
+  let session = null;
+  /* Remembered-device session (localStorage) wins over the
+     tab-scoped one. Trusted devices only: anyone holding the
+     unlocked device can open rep mode until logout. */
+  try {
+    session = JSON.parse(
+      localStorage.getItem(SESSION_KEY) ||
+      sessionStorage.getItem(SESSION_KEY) || 'null');
+  } catch (_) {}
+
+  const style = document.createElement('style');
+  style.textContent = '#sbSyncDock{position:fixed;left:12px;bottom:105px;z-index:9999;direction:rtl;font-family:inherit}#sbSyncPanel{display:none;width:min(340px,calc(100vw - 24px));margin-bottom:8px;padding:14px;background:#fff;color:#0f172a;border:1px solid #cbd5e1;border-radius:15px;box-shadow:0 8px 32px #0003}#sbSyncPanel input{box-sizing:border-box;width:100%;margin:5px 0 9px;padding:10px;border:1px solid #cbd5e1;border-radius:9px;font:inherit}#sbSyncPanel button,#sbSyncMain{border:0;border-radius:9px;padding:9px 11px;margin:3px 2px;font:inherit;font-weight:800;cursor:pointer;background:#e2e8f0;color:#0f172a}#sbSyncPanel button.primary,#sbSyncMain{background:#0369a1;color:#fff}#sbSyncStatus{font-size:12px;line-height:1.6;margin:8px 0;color:#475569}#sbSyncMain{box-shadow:0 4px 16px #0003}';
+  document.head.appendChild(style);
+
+  const dock = document.createElement('div');
+  dock.id = 'sbSyncDock';
+  dock.innerHTML = '<section id="sbSyncPanel"><strong>☁️ مزامنة كتالوج سينرجي</strong><div id="sbSyncStatus">الاتصال غير مفحوص بعد.</div><div id="sbAuthFields"><input id="sbEmail" type="email" autocomplete="username" placeholder="بريد حساب الإدارة"><input id="sbPassword" type="password" autocomplete="current-password" placeholder="كلمة مرور حساب الإدارة"><button class="primary" id="sbLogin">تسجيل دخول الإدارة</button></div><div><button id="sbPull">⬇️ جلب آخر نسخة</button><button class="primary" id="sbPush">⬆️ نشر تعديلات الكتالوج</button><button id="sbLogout">تسجيل خروج</button></div><small>الكتالوج متاح للزوار، والتعديل محصور بحساب الإدارة المعتمد.</small></section><button id="sbSyncMain">☁️ مزامنة الكتالوج</button>';
+  document.body.appendChild(dock);
+  const adminMode = new URLSearchParams(window.location.search).get('admin') === '1' || window.location.hash === '#admin';
+  if (!adminMode) dock.style.display = 'none';
+
+  const $ = id => document.getElementById(id);
+  const status = message => { const el = $('sbSyncStatus'); if (el) el.textContent = message; };
+  const authFields = () => $('sbAuthFields');
+  const headers = token => ({ apikey: SB_KEY, Authorization: 'Bearer ' + (token || SB_KEY), 'Content-Type': 'application/json' });
+  async function request(path, options = {}) {
+    const response = await fetch(SB_URL + path, { ...options, headers: { ...headers(session && session.access_token), ...(options.headers || {}) } });
+    const raw = await response.text();
+    let data = null; try { data = raw ? JSON.parse(raw) : null; } catch (_) {}
+    if (!response.ok) throw new Error((data && (data.message || data.msg || data.error)) || raw || ('HTTP ' + response.status));
+    return data;
+  }
+  function showSession() {
+    authFields().style.display = session && session.access_token ? 'none' : 'block';
+    if (session && session.access_token) status('جلسة إدارة محفوظة. عند انتهاء صلاحيتها سجّل الدخول مجدداً.');
+  }
+  $('sbSyncMain').addEventListener('click', () => {
+    const panel = $('sbSyncPanel');
+    panel.style.display = panel.style.display === 'block' ? 'none' : 'block';
+  });
+
+  $('sbLogin').addEventListener('click', async () => {
+    const email = $('sbEmail').value.trim(), password = $('sbPassword').value;
+    if (!email || !password) { status('أدخل البريد وكلمة المرور.'); return; }
+    status('جارٍ التحقق من الحساب...');
+    try {
+      const response = await fetch(SB_URL + '/auth/v1/token?grant_type=password', {
+        method: 'POST', headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      const auth = await response.json();
+      if (!response.ok) throw new Error(auth.msg || auth.message || 'تعذر تسجيل الدخول');
+      session = auth;
+      const admins = await request('/rest/v1/catalog_admins?select=user_id&user_id=eq.' + encodeURIComponent(auth.user.id));
+      if (!admins || !admins.length) {
+        session = null;
+        throw new Error('هذا الحساب غير مضاف إلى قائمة مديري الكتالوج.');
+      }
+      try {
+        localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+        /* Keep the rep-mode editor (admin.html) session in sync so
+           opening it from here never asks for a second login. */
+        localStorage.setItem('synergy_admin_session',
+          JSON.stringify(session));
+        sessionStorage.removeItem(SESSION_KEY);
+        sessionStorage.removeItem('synergy_admin_session');
+      } catch (_) {}
+      showSession();
+      status('تم تسجيل الدخول والتحقق من صلاحية الإدارة.');
+      $('sbPassword').value = '';
+    } catch (error) {
+      session = null;
+      sessionStorage.removeItem(SESSION_KEY);
+      status('فشل الدخول: ' + error.message);
+    }
+  });
+
+  $('sbLogout').addEventListener('click', () => {
+    session = null;
+    try {
+      sessionStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem('synergy_admin_session');
+      localStorage.removeItem(SESSION_KEY);
+      localStorage.removeItem('synergy_admin_session');
+    } catch (_) {}
+    showSession();
+    $('sbPassword').value = '';
+    status('تم تسجيل الخروج من المزامنة.');
+  });
+
+  async function uploadImage(data, path) {
+    if (typeof data !== 'string' || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(data)) return data;
+    const match = data.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
+    if (!match) return data;
+    const mime = match[1].toLowerCase();
+    const subtype = mime.split('/')[1];
+    const ext = subtype === 'jpeg' ? 'jpg' : subtype;
+    const binary = atob(match[2]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const objectPath = path + '.' + ext;
+    const response = await fetch(SB_URL + '/storage/v1/object/' + BUCKET + '/' + objectPath, {
+      method: 'POST',
+      headers: { apikey: SB_KEY, Authorization: 'Bearer ' + session.access_token, 'Content-Type': mime, 'x-upsert': 'true' },
+      body: bytes
+    });
+    if (!response.ok) throw new Error('تعذر رفع الصورة ' + objectPath + ': ' + await response.text());
+    return SB_URL + '/storage/v1/object/public/' + BUCKET + '/' + objectPath;
+  }
+
+  async function externalizeImages(products) {
+    const jobs = [];
+    products.forEach((product, index) => {
+      const id = String(product.id == null ? index : product.id).replace(/[^a-zA-Z0-9_-]/g, '_');
+      if (typeof product.image === 'string' && product.image.startsWith('data:image/')) {
+        jobs.push(async () => { product.image = await uploadImage(product.image, 'products/' + id + '/main'); });
+      }
+      if (product.flavorImages && typeof product.flavorImages === 'object') {
+        Object.keys(product.flavorImages).forEach(flavor => {
+          if (typeof product.flavorImages[flavor] === 'string' && product.flavorImages[flavor].startsWith('data:image/')) {
+            const slug = String(flavor).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 70) || 'flavor';
+            jobs.push(async () => { product.flavorImages[flavor] = await uploadImage(product.flavorImages[flavor], 'products/' + id + '/flavors/' + slug); });
+          }
+        });
+      }
+    });
+    let cursor = 0, completed = 0;
+    async function worker() {
+      while (cursor < jobs.length) {
+        const job = jobs[cursor++];
+        await job();
+        completed++;
+        if (completed % 5 === 0 || completed === jobs.length) status('رفع الصور: ' + completed + ' من ' + jobs.length);
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, worker));
+    return jobs.length;
+  }
+
+  async function pullCatalog(ask = true) {
+    if (ask && !confirm('سيتم استبدال بيانات المواد الحالية على هذا الجهاز بآخر نسخة سحابية. هل تريد المتابعة؟')) return false;
+    status('جارٍ جلب الكتالوج من قاعدة البيانات...');
+    const rows = await request('/rest/v1/catalog_state?select=payload,updated_at&id=eq.main');
+    if (!rows || !rows.length) { status('لا توجد نسخة منشورة في قاعدة البيانات بعد.'); return false; }
+    const products = rows[0].payload && rows[0].payload.products;
+    if (!Array.isArray(products)) throw new Error('بنية بيانات قاعدة البيانات غير متوافقة.');
+    const previous = currentProducts;
+    currentProducts = products;
+    const saved = await saveProductsList(true);
+    if (!saved) {
+      currentProducts = previous;
+      throw new Error('فشل حفظ النسخة على هذا الجهاز؛ لم يتم اعتماد التغيير.');
+    }
+    if (typeof rebuildProductIndex === 'function') rebuildProductIndex();
+    if (typeof buildCompanyTabs === 'function') buildCompanyTabs();
+    if (typeof renderCatalog === 'function') renderCatalog();
+    status('اكتمل الجلب: ' + products.length + ' مادة.');
+    return true;
+  }
+  $('sbPull').addEventListener('click', async () => {
+    try { await pullCatalog(true); } catch (error) { status('تعذر الجلب: ' + error.message); }
+  });
+
+  /* Publish the page's current catalog to catalog_state in the exact
+     shape admin.html uses. Shared by the ?admin=1 dock and the in-page
+     rep mode; the page's own saveProductsList() is local-only
+     (localStorage/IndexedDB) and never reaches the cloud. */
+  async function publishCatalogFromPage(report, options) {
+    const say = typeof report === 'function' ? report : status;
+    if (!session || !session.access_token) {
+      say('سجّل دخول الإدارة أولاً.');
+      return false;
+    }
+    if (typeof currentProducts === 'undefined' ||
+        !Array.isArray(currentProducts) || !currentProducts.length) {
+      say('بيانات الكتالوج غير جاهزة.');
+      return false;
+    }
+    /* Auto-publish (rep edits) skips the confirm — that is the point;
+       the manual buttons keep it. */
+    if (!(options && options.skipConfirm) &&
+        !confirm('سيتم نشر بيانات المواد الحالية (' +
+        currentProducts.length + ' مادة) لكل زوار الكتالوج ورفع ' +
+        'الصور الجديدة إلى التخزين السحابي. هل تريد المتابعة؟')) {
+      return false;
+    }
+    say('جارٍ تجهيز المواد...');
+    try {
+      const products = currentProducts.map(product => {
+        const copy = JSON.parse(JSON.stringify(product));
+        copy.orderedQty = 0;
+        copy.flavorQuantities = {};
+        return copy;
+      });
+      const imageCount = await externalizeImages(products);
+      const payload = {
+        products,
+        version: 2,
+        source: 'synergy-catalog',
+        savedAt: new Date().toISOString()
+      };
+      await request('/rest/v1/catalog_state?on_conflict=id', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          id: 'main',
+          payload,
+          updated_at: new Date().toISOString(),
+          updated_by: session.user.id
+        })
+      });
+      say('تم النشر ✅ ' + products.length + ' مادة، ومعالجة ' +
+        imageCount + ' صورة. النسخة أصبحت متاحة للزوار.');
+      return true;
+    } catch (error) {
+      say('فشل النشر: ' + error.message);
+      return false;
+    }
+  }
+  $('sbPush').addEventListener('click', () => {
+    publishCatalogFromPage(status);
+  });
+
+  // catalog-loader.js (injected into <head> by the Pages workflow) normally
+  // starts this request early. When it did not run, do the same work here:
+  // render from the cached cloud catalog after at most 900ms instead of
+  // blocking first paint on a slow network, and store the fresh copy for
+  // the next visit. First visit (no cache) waits up to 4s, then falls back
+  // to the catalog embedded in the page.
+  /* Pectol correction (essa, 2026-12-14): the large Damel Pectol box
+     holds 24 sachets, not 38, and costs $6 (unit $6 / 24 = $0.25).
+     Applied to cached/fresh cloud catalog and,
+     via the interval below, to the embedded fallback. The next rep
+     publish writes the corrected values back to catalog_state. */
+  const fixLargePectolBox = products => {
+    if (!Array.isArray(products)) return false;
+    let changed = false;
+    products.forEach(p => {
+      if (!p || !String(p.name || '').includes('بيكتول')) return;
+      /* رأس بيكتول (114_*): box holds 24 sachets (owner
+         2026-12-16 «زبط البيكتول العلبة 24»). Lemon/mint had
+         piecesBox/customBoxQty = 18 (carton count) in cloud.
+         Pack text already says العلبة: 24 ظرف; prices/names
+         untouched. */
+      if (p.id === '114_0' || p.id === '114_1' ||
+          p.id === '114_2' || p.id === '114_3') {
+        const before = JSON.stringify([p.piecesBox, p.customBoxQty,
+          p.minSaleQty]);
+        p.piecesBox = 24;
+        p.customBoxQty = 24;
+        p.minSaleQty = 24;
+        if (!p.minSaleNote) p.minSaleNote = '24 قطعة';
+        if (JSON.stringify([p.piecesBox, p.customBoxQty,
+          p.minSaleQty]) !== before) changed = true;
+        return;
+      }
+      if (p.id !== '118_0' && p.id !== '118_1') return;
+      const before = JSON.stringify([p.name, p.pack, p.customBoxQty,
+        p.customBoxPriceUSD, p.unitPriceUSD]);
+      p.name = String(p.name).replace('38 ظرف', '24 ظرف');
+      p.pack = 'الطرد: 12 علبة / العلبة: 24 ظرف';
+      p.packDetail = p.pack;
+      p.piecesBox = 24;
+      p.customBoxQty = 24;
+      p.minSaleQty = 24;
+      p.minSaleNote = '24 قطعة (علبة)';
+      p.customBoxPriceUSD = 6;
+      p.unitPriceUSD = 0.25;
+      if (JSON.stringify([p.name, p.pack, p.customBoxQty,
+        p.customBoxPriceUSD, p.unitPriceUSD]) !== before) changed = true;
+    });
+    return changed;
+  };
+  window.__synergyFixLargePectolBox = fixLargePectolBox;
+  let pectolFixTries = 0;
+  const pectolFixTimer = setInterval(() => {
+    pectolFixTries += 1;
+    try {
+      if (typeof currentProducts !== 'undefined' &&
+          Array.isArray(currentProducts) && currentProducts.length) {
+        if (fixLargePectolBox(currentProducts) &&
+            typeof onFilterOrSortChanged === 'function') {
+          onFilterOrSortChanged(true);
+        }
+        clearInterval(pectolFixTimer);
+        return;
+      }
+    } catch (_) {}
+    if (pectolFixTries > 40) clearInterval(pectolFixTimer);
+  }, 500);
+
+  if (!window.__synergyCloudCatalogPromise) {
+    const CACHE_KEY = 'synergy_cloud_catalog_cache_v1';
+    let cached = null;
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem(CACHE_KEY) || 'null');
+      if (parsed && Array.isArray(parsed.products) && parsed.products.length) {
+        cached = parsed.products;
+        fixLargePectolBox(cached);
+      }
+    } catch (_) {}
+    const writeCache = products => {
+      try {
+        window.localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: Date.now(), products }));
+      } catch (_) {
+        try {
+          const slim = products.map(p => (
+            p && typeof p.image === 'string' && p.image.startsWith('data:')
+              ? { ...p, image: '' } : p
+          ));
+          window.localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: Date.now(), products: slim }));
+        } catch (__) {}
+      }
+    };
+    let freshController = null;
+    try {
+      if (window.AbortController) {
+        freshController = new AbortController();
+        window.setTimeout(() => {
+          try { freshController.abort(); } catch (_) {}
+        }, 8000);
+      }
+    } catch (_) { freshController = null; }
+    const fresh = fetch(SB_URL + '/rest/v1/catalog_state?select=payload&id=eq.main', {
+      method: 'GET',
+      headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY },
+      cache: 'no-cache',
+      signal: freshController ? freshController.signal : undefined
+    }).then(async response => {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const rows = await response.json();
+      const products = rows && rows[0] && rows[0].payload && rows[0].payload.products;
+      if (!Array.isArray(products) || !products.length) return null;
+      fixLargePectolBox(products);
+      writeCache(products);
+      return products;
+    }).catch(error => {
+      console.warn('Supabase catalog startup fallback:', error.message);
+      return null;
+    });
+    const after = (ms, value) => new Promise(resolve => setTimeout(() => resolve(value), ms));
+    window.__synergyCloudCatalogFreshPromise = fresh;
+    window.__synergyCloudCatalogPromise = cached
+      ? Promise.race([fresh.then(products => products || cached), after(450, cached)])
+      : Promise.race([fresh, after(3000, null)]);
+  }
+
+
+  /* ================= storefront order capture =================
+     When a customer presses send/order on the storefront, also save the
+     order into the owner's history (Supabase `orders` table, anon
+     INSERT-only policy) while WhatsApp opens exactly as before.
+     Fire-and-forget with keepalive so ordering is never blocked; on
+     failure the order queues in localStorage and retries on the next
+     visit / when back online. Double-clicks are deduped by content
+     hash within a short window, and by primary key on retry. */
+  const ORDER_QUEUE_KEY = 'synergy_storefront_order_queue_v1';
+  /* Second copy: private Google Sheet via Apps Script (append-only,
+     dedupes by id). Fire-and-forget, own retry queue, never blocks
+     WhatsApp or the Supabase record. */
+  const SHEET_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwBfkUPLRfjQRaqbjFO8YZTXp2fDYu-H2e4SHyiaUMv-wvQMaANVd3IJ_MObf0tT_fjVg/exec';
+  const SHEET_QUEUE_KEY = 'synergy_sheet_order_queue_v1';
+  let lastCapturedOrder = { hash: '', at: 0 };
+  function readSheetQueue() {
+    try {
+      const q = JSON.parse(window.localStorage.getItem(SHEET_QUEUE_KEY) || '[]');
+      return Array.isArray(q) ? q : [];
+    } catch (_) { return []; }
+  }
+  function writeSheetQueue(queue) {
+    try {
+      window.localStorage.setItem(SHEET_QUEUE_KEY, JSON.stringify(queue.slice(-50)));
+    } catch (_) {}
+  }
+  function sheetPayload(row) {
+    return {
+      id: row.id,
+      customer: row.customer_name || 'زبون الموقع',
+      items: (row.lines || []).map(l => ({ name: l.name, qty: l.qty })),
+      totalUsd: row.total_usd,
+      totalSyp: row.total_syp,
+      time: row.created_at
+    };
+  }
+  function postSheetOrder(payload) {
+    /* text/plain + no-cors avoids CORS preflight; opaque response,
+       endpoint dedupes by id so retries are safe. */
+    return fetch(SHEET_ENDPOINT, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      keepalive: true
+    }).then(() => true);
+  }
+  let sheetFlushInFlight = false;
+  async function flushSheetQueue() {
+    if (sheetFlushInFlight || !navigator.onLine) return;
+    const queue = readSheetQueue();
+    if (!queue.length) return;
+    sheetFlushInFlight = true;
+    try {
+      const remaining = [];
+      for (const payload of queue) {
+        try { await postSheetOrder(payload); }
+        catch (_) { remaining.push(payload); }
+      }
+      const known = new Set(queue.map(p => p.id));
+      const arrived = readSheetQueue().filter(p => !known.has(p.id));
+      writeSheetQueue(remaining.concat(arrived));
+    } finally { sheetFlushInFlight = false; }
+  }
+  function captureSheetPayload(payload) {
+    try {
+      if (!payload || !payload.id || !payload.customer ||
+          !Array.isArray(payload.items) || !payload.items.length) return;
+      const queue = readSheetQueue();
+      if (!queue.some(q => q.id === payload.id)) {
+        queue.push(payload);
+        writeSheetQueue(queue);
+      }
+      postSheetOrder(payload).then(() => {
+        writeSheetQueue(readSheetQueue().filter(q => q.id !== payload.id));
+      }).catch(() => { /* stays queued for online/pageshow flush */ });
+    } catch (_) { /* never break ordering */ }
+  }
+  function captureSheetOrder(row) {
+    captureSheetPayload(sheetPayload(row));
+  }
+  /* Completed rep sale («تم الطلب») -> same second-copy Sheet, so
+     daily sales/invoice count are readable there. Same order id
+     as any storefront copy, so the Sheet dedupes and a sale is
+     never counted twice. Time is the completion moment (the
+     order's completedAt is an Arabic locale string). */
+  function captureCompletedSheetOrder(order) {
+    try {
+      if (!order || order.id == null) return;
+      const items = (Array.isArray(order.items) ? order.items : [])
+        .filter(i => i && (Number(i.orderedQty) || Number(i.qty)) > 0)
+        .slice(0, 200)
+        .map(i => ({
+          name: String(i.name || '').slice(0, 200),
+          qty: Number(i.orderedQty) || Number(i.qty) || 0
+        }));
+      if (!items.length) return;
+      const sum = key => (Array.isArray(order.items) ? order.items : [])
+        .reduce((total, i) => total + (Number(i && i[key]) || 0), 0);
+      const totalUsd = Number(order.totalUSD) || sum('lineUSD');
+      let totalSyp = Number(order.totalSYP) || sum('lineSYP');
+      if (!totalSyp && totalUsd) {
+        totalSyp = totalUsd * (Number(order.exchangeRate) || 15900);
+      }
+      const customer = String(order.name || '')
+        .replace(/^[🌐📴]\s*/, '').trim().slice(0, 120) || 'زبون';
+      captureSheetPayload({
+        id: String(order.id),
+        customer,
+        items,
+        totalUsd: Math.round(totalUsd * 100) / 100,
+        totalSyp: Math.round(totalSyp),
+        time: new Date().toISOString()
+      });
+    } catch (_) { /* never break completion */ }
+  }
+
+  function readOrderQueue() {
+    try {
+      const q = JSON.parse(window.localStorage.getItem(ORDER_QUEUE_KEY) || '[]');
+      return Array.isArray(q) ? q : [];
+    } catch (_) { return []; }
+  }
+  function writeOrderQueue(queue) {
+    try {
+      window.localStorage.setItem(ORDER_QUEUE_KEY, JSON.stringify(queue.slice(-50)));
+    } catch (_) {}
+  }
+  function postStorefrontOrder(row) {
+    return fetch(SB_URL + '/rest/v1/orders', {
+      method: 'POST',
+      headers: {
+        apikey: SB_KEY,
+        Authorization: 'Bearer ' + SB_KEY,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal'
+      },
+      body: JSON.stringify(row),
+      keepalive: true
+    }).then(response => {
+      /* 409 = same id already saved (retry after an ambiguous failure). */
+      if (!response.ok && response.status !== 409) {
+        throw new Error('HTTP ' + response.status);
+      }
+      return true;
+    });
+  }
+  let orderFlushInFlight = false;
+  async function flushOrderQueue() {
+    if (orderFlushInFlight || !navigator.onLine) return;
+    const queue = readOrderQueue();
+    if (!queue.length) return;
+    orderFlushInFlight = true;
+    try {
+      const remaining = [];
+      for (const row of queue) {
+        /* The anon INSERT policy only accepts created_at within
+           ±1 day, so an order queued longer than that (offline
+           customer, killed tab) would be rejected forever. Bump
+           stale timestamps to now on retry — the order still
+           reaches the record, just stamped at delivery time. */
+        const age = Date.now() - Date.parse(row.created_at || '');
+        if (!(age >= 0) || age > 12 * 60 * 60 * 1000) {
+          row.created_at = new Date().toISOString();
+          row.updated_at = row.created_at;
+        }
+        try { await postStorefrontOrder(row); }
+        catch (_) { remaining.push(row); }
+      }
+      /* Keep anything captured while this flush was running. */
+      const known = new Set(queue.map(row => row.id));
+      const arrived = readOrderQueue()
+        .filter(row => !known.has(row.id));
+      writeOrderQueue(remaining.concat(arrived));
+    } finally {
+      orderFlushInFlight = false;
+    }
+  }
+  function fieldValue(ids, globalValue) {
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el && String(el.value || '').trim()) return String(el.value).trim();
+    }
+    return String(globalValue || '').trim();
+  }
+  function buildStorefrontOrder() {
+    try {
+      if (typeof currentProducts === 'undefined' || !Array.isArray(currentProducts)) return null;
+      const items = currentProducts.filter(p => p && Number(p.orderedQty) > 0 && !p.isHidden);
+      if (!items.length) return null;
+      const rateValue = (typeof exchangeRate !== 'undefined' && Number(exchangeRate) > 0)
+        ? Number(exchangeRate) : 15900;
+      let totalUSD = 0, totalSYP = 0;
+      const lines = items.map(p => {
+        let lineUSD = Number(p.orderedQty) * (Number(p.unitPriceUSD) || 0);
+        let lineSYP = lineUSD * rateValue;
+        let boxQty = 1;
+        try {
+          if (typeof getProductOrderTotals === 'function') {
+            const totals = getProductOrderTotals(p);
+            lineUSD = totals.lineUSD; lineSYP = totals.lineSYP;
+          }
+        } catch (_) {}
+        try {
+          if (typeof getBoxInfo === 'function') boxQty = getBoxInfo(p).qty || 1;
+        } catch (_) {}
+        totalUSD += lineUSD; totalSYP += lineSYP;
+        const line = {
+          id: String(p.id),
+          name: String(p.name || '').slice(0, 200),
+          brand: String(p.brand || p.category || '').slice(0, 100),
+          qty: Number(p.orderedQty),
+          unitPriceUSD: Number(p.unitPriceUSD) || 0,
+          boxQty,
+          lineUSD
+        };
+        if (p.flavorQuantities && Object.keys(p.flavorQuantities).length) {
+          line.flavorQuantities = p.flavorQuantities;
+        }
+        return line;
+      });
+      const name = fieldValue(['currentOrderNameInput', 'invCustomerNameInput'],
+        typeof currentOrderName !== 'undefined' ? currentOrderName : '');
+      const phone = fieldValue(['invCustomerPhoneInput'],
+        typeof activeInvoiceCustomerPhone !== 'undefined' ? activeInvoiceCustomerPhone : '');
+      const notes = fieldValue(['invNotesInput'],
+        typeof activeInvoiceCustomNotes !== 'undefined' ? activeInvoiceCustomNotes : '');
+      const now = new Date();
+      return {
+        id: 'web-' + now.getTime() + '-' + Math.floor(Math.random() * 1e6),
+        created_at: now.toISOString(),
+        customer_name: name ? name.slice(0, 120) : null,
+        customer_phone: phone ? phone.slice(0, 40) : null,
+        notes: notes ? notes.slice(0, 500) : null,
+        lines,
+        total_usd: Math.round(totalUSD * 100) / 100,
+        total_syp: Math.round(totalSYP),
+        exchange_rate: rateValue,
+        source: 'storefront',
+        deleted: false,
+        updated_at: now.toISOString()
+      };
+    } catch (_) { return null; }
+  }
+  function captureStorefrontOrder() {
+    const row = buildStorefrontOrder();
+    if (!row) return false;
+    const hash = JSON.stringify([row.customer_name, row.lines, row.total_usd]);
+    const now = Date.now();
+    if (hash === lastCapturedOrder.hash && now - lastCapturedOrder.at < 10000) {
+      return false;
+    }
+    lastCapturedOrder = { hash, at: now };
+    /* Write-ahead: persist BEFORE the fetch. Tapping send opens
+       WhatsApp and backgrounds/kills this page on phones, so a
+       queue-on-failure .catch may never run and the order would
+       be lost. The row is removed only after a confirmed insert
+       (409 counts: already saved), and flushOrderQueue retries
+       whatever is left on load / online / returning to the tab. */
+    const queue = readOrderQueue();
+    if (!queue.some(q => q.id === row.id)) {
+      queue.push(row);
+      writeOrderQueue(queue);
+    }
+    postStorefrontOrder(row).then(() => {
+      writeOrderQueue(readOrderQueue()
+        .filter(q => q.id !== row.id));
+    }).catch(() => { /* stays queued for the next flush */ });
+    captureSheetOrder(row);
+    return true;
+  }
+  document.addEventListener('click', event => {
+    try {
+      const btn = event.target && event.target.closest
+        ? event.target.closest('button,a') : null;
+      if (!btn) return;
+      const onclick = (btn.getAttribute && btn.getAttribute('onclick')) || '';
+      const isSend = btn.id === 'btnCartSendAlways' ||
+        /(sendOrderDirectlyToWhatsApp|shareCurrentOrderInvoiceImageWhatsApp|shareInvoiceViaWhatsApp|sendInvoiceTextToWhatsApp)\s*\(/.test(onclick);
+      if (!isSend) return;
+      /* Re-sending an old history invoice is not a new customer order. */
+      if (typeof activeInvoiceOrderRecord !== 'undefined' &&
+          activeInvoiceOrderRecord && activeInvoiceOrderRecord._fromHistory &&
+          /(shareInvoiceViaWhatsApp|sendInvoiceTextToWhatsApp)\s*\(/.test(onclick)) return;
+      captureStorefrontOrder();
+    } catch (_) { /* never break ordering */ }
+  }, true);
+  window.addEventListener('online', () => { flushOrderQueue(); flushSheetQueue(); });
+  /* Returning from WhatsApp is the common retry moment: the send
+     tap backgrounds this page, so flush again when it resurfaces. */
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { flushOrderQueue(); flushSheetQueue(); }
+  });
+  window.addEventListener('pageshow', () => { flushOrderQueue(); flushSheetQueue(); });
+  flushOrderQueue();
+  flushSheetQueue();
+  window.__synergyOrderCapture = {
+    build: buildStorefrontOrder,
+    capture: captureStorefrontOrder,
+    flush: flushOrderQueue,
+    queue: readOrderQueue
+  };
+
+  /* ================= customer storefront UX fixes =================
+     Targeted presentation tweaks only (no catalog/order logic):
+     - company tabs were present in the DOM but permanently hidden by
+       the `ui-off` class on #companyTabsBar, so customers had no
+       company navigation; show them (existing body.customer-mode CSS
+       already hides the admin-only tabs) as a swipeable pill row on
+       mobile instead of a tall wrapping block.
+     - floating "الشركات والبحث" pill + bottom cart capsule overlapped
+       cards: shrink them, respect safe-area insets, and give the page
+       / grid enough bottom padding + scroll margins so the last cards
+       can always scroll clear of the capsule.
+     - dark-theme product names/meta get full-contrast colors.
+     - product images: placeholder stage + fade-in, and prefetch via
+       our own IntersectionObserver with a 900px root margin (the
+       page's own observer uses 350px, so fast scrolling showed blank
+       stages). Loading itself still goes through the page's
+       loadCatalogCardImg when available.
+     - cold-load empty state ("لا توجد قطع مطابقة في هذا التبويب")
+       is swapped for a loading note only during the first seconds,
+       only before any user interaction, and only while no products
+       are loaded yet — genuine no-results are never hidden. */
+  /* Rep-adjustable product-name size (essa 2026-12-15): slider in
+     rep panel, saved per device; price size untouched. */
+  window.__synergyNameSize = (function () {
+    const KEY = 'synergy_name_size_v1';
+    const clamp = v => Math.min(1.10, Math.max(0.60, Math.round(v * 100) / 100));
+    let val = 0.86;
+    try { const raw = parseFloat(localStorage.getItem(KEY)); if (isFinite(raw)) val = clamp(raw); } catch (_) {}
+    const apply = v => { val = clamp(v); document.documentElement.style.setProperty('--synergy-name-size', val + 'rem'); return val; };
+    apply(val);
+    return { get: () => val, set: v => { const r = apply(v); try { localStorage.setItem(KEY, String(r)); } catch (_) {} return r; } };
+  })();
+
+  (function customerUxFixes() {
+    try {
+      if (!document.getElementById('synergyCustomerUxStyles')) {
+        const uxStyle = document.createElement('style');
+        uxStyle.id = 'synergyCustomerUxStyles';
+        uxStyle.textContent = `
+          html{scroll-padding-top:calc(env(safe-area-inset-top,0px) + 72px);scroll-padding-bottom:calc(env(safe-area-inset-bottom,0px) + 124px)}
+          body{padding-bottom:calc(118px + env(safe-area-inset-bottom,0px)) !important}
+          #productsGrid{padding-bottom:calc(36px + env(safe-area-inset-bottom,0px)) !important}
+          .product-card{scroll-margin-top:76px;scroll-margin-bottom:124px}
+          .floating-quick-top-pill{top:calc(env(safe-area-inset-top,0px) + 8px) !important;left:calc(env(safe-area-inset-left,0px) + 8px) !important;padding:5px 10px !important;font-size:0.72rem !important;max-width:calc(100vw - 16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+          #mainCartFloatingBar.cart-floating-bar{bottom:calc(env(safe-area-inset-bottom,0px) + 10px) !important;left:calc(env(safe-area-inset-left,0px) + 10px) !important;max-width:calc(100vw - 20px) !important}
+          body.dark-theme .card-title{color:#ffffff !important;font-weight:900 !important}
+          body.dark-theme .card-pack{color:#e2e8f0 !important}
+          body.dark-theme .card-pack-badge{color:#e2e8f0 !important;background:rgba(148,163,184,0.14) !important;border-color:rgba(148,163,184,0.30) !important}
+          body.dark-theme .company-tab{color:#e2e8f0;background:#1e293b;border-color:#334155}
+          body.dark-theme .company-tab.active{color:#ffffff}
+          body.dark-theme .drawer-item-title{color:#ffffff}
+          body.customer-mode:not(.bars-collapsed) #mainRateBar{display:flex !important}
+          .card-hero-image-stage{background:radial-gradient(ellipse 90% 70% at 50% 45%,#ffffff 0%,#f1f5f9 72%,#e8eef5 100%) !important}
+          img.product-hero-img{opacity:0;transition:opacity 0.25s ease}
+          img.product-hero-img.synergy-ux-img-loaded{opacity:1}
+          .synergy-ux-empty-pending{display:none !important}
+          #synergyUxLoading{grid-column:1 / -1;text-align:center;padding:42px 20px;color:var(--text-secondary,#cbd5e1);font-weight:800}
+          #synergyUxLoading .synergy-ux-spinner{display:block;width:34px;height:34px;margin:0 auto 12px;border-radius:50%;border:4px solid rgba(255,120,40,0.25);border-top-color:#ff7828;animation:synergyUxSpin 0.8s linear infinite}
+          @keyframes synergyUxSpin{to{transform:rotate(360deg)}}
+          @media (prefers-reduced-motion:reduce){#synergyUxLoading .synergy-ux-spinner{animation:none}img.product-hero-img{transition:none}}
+          @media (max-width:640px){
+            .company-tabs-container{flex-wrap:nowrap !important;overflow-x:auto !important;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:4px 2px 8px !important}
+            .company-tabs-container::-webkit-scrollbar{display:none}
+            .company-tab{flex:0 0 auto}
+            .floating-quick-top-pill{font-size:0.7rem !important;padding:5px 9px !important}
+          }
+
+          /* --- batch polish (2026-12-14.17, owner: all at once) --- */
+          button,.company-tab,.price-col-unit,.price-col-box,.btn-stepper{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+          button:focus-visible,.company-tab:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid rgba(255,120,40,0.65);outline-offset:2px}
+          img.product-hero-img{-webkit-user-drag:none;user-select:none}
+          .modal-overlay,.bottom-sheet-overlay{overscroll-behavior:contain}
+          @media (max-width:640px){input,select,textarea{font-size:16px !important}}
+          @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.01ms !important;animation-iteration-count:1 !important;transition-duration:0.01ms !important;scroll-behavior:auto !important}}
+
+          html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+          .price-usd-val,.box-usd-val,.price-syp-val,.box-syp-val,.cart-syp-total,.input-qty-box{font-variant-numeric:tabular-nums}
+          ::selection{background:rgba(255,120,40,0.35)}
+          @media (min-width:641px){*{scrollbar-width:thin}}
+          /* Floating send label always visible (owner 2026-12-17:
+             icon-only was unrecognisable). */
+          #mainCartFloatingBar .wa-btn-label{display:inline !important;font-weight:900 !important;white-space:nowrap}
+          @media (max-width:380px){
+            #mainCartFloatingBar .wa-btn-label{font-size:0.82rem !important}
+            #mainCartFloatingBar{gap:6px !important}
+          }
+          /* --- prices + ease of ordering (2026-12-12) --- */
+          .catalog-grid:not(.xl-feed-view):not(.list-view) .price-syp-val,
+          .catalog-grid:not(.xl-feed-view):not(.list-view) .box-syp-val{font-size:0.95rem !important;font-weight:900 !important;line-height:1.25 !important}
+          .catalog-grid:not(.xl-feed-view):not(.list-view) .price-usd-val,
+          .catalog-grid:not(.xl-feed-view):not(.list-view) .box-usd-val{font-size:1.05rem !important;font-weight:900 !important;line-height:1.2 !important}
+          .min-sale-badge{font-size:0.62rem !important;padding:2px 6px !important;line-height:1.25 !important;border-radius:6px !important}
+          body.dark-theme .price-syp-val,body.dark-theme .box-syp-val{color:#cbd5e1 !important}
+          body:not(.dark-theme) .price-syp-val,body:not(.dark-theme) .box-syp-val{color:#334155 !important}
+          body.customer-mode .price-col-unit,body.customer-mode .price-col-box{min-height:58px;border-radius:10px}
+          body.customer-mode .price-col-unit::after,body.customer-mode .price-col-box::after{content:'+ اضغط للإضافة';display:block;margin-top:3px;font-size:0.6rem;font-weight:800;line-height:1.2;color:#ff7828;text-align:center}
+          body.customer-mode .price-col-unit.active-unit-col,body.customer-mode .price-col-box.active-unit-col{box-shadow:inset 0 0 0 2px rgba(16,185,129,0.75),0 2px 10px rgba(16,185,129,0.18) !important}
+          body.customer-mode .price-col-unit.active-unit-col::after,body.customer-mode .price-col-box.active-unit-col::after{content:'✓ مختار';color:#10b981}
+          body.customer-mode .customer-welcome-strip{margin:10px 10px 4px;padding:11px 14px;font-size:0.84rem}
+          .company-tab{min-height:40px}
+          body.synergy-overlay-open .floating-quick-top-pill,body.synergy-overlay-open #mainCartFloatingBar{opacity:0 !important;pointer-events:none !important;transform:translateY(14px) !important}
+          #mainCartFloatingBar{transition:transform 0.25s ease,opacity 0.2s ease}
+          /* light mode: header + rate bar follow the theme */
+          body:not(.dark-theme) .app-header{background:linear-gradient(135deg,#ffffff,#fff7ed) !important;color:#0f172a !important;box-shadow:0 2px 14px rgba(15,23,42,0.10) !important}
+          body:not(.dark-theme) .brand-title{color:#0f172a !important}
+          body:not(.dark-theme) .brand-subtitle{color:#475569 !important}
+          body:not(.dark-theme) .btn-header{background:rgba(15,23,42,0.05) !important;border-color:rgba(15,23,42,0.16) !important;color:#0f172a !important}
+          body:not(.dark-theme) #mainRateBar{background:linear-gradient(135deg,#fff7ed,#ffffff) !important;color:#0f172a !important}
+          body:not(.dark-theme) #mainRateBar .rate-label{color:#c2410c !important}
+          body:not(.dark-theme) #mainRateBar .rate-group>span:not(.rate-label){color:#c2410c !important}
+          body:not(.dark-theme) #mainRateBar .rate-control{background:rgba(15,23,42,0.06) !important}
+          body:not(.dark-theme) #mainRateBar .rate-input{color:#0f172a !important}
+          body:not(.dark-theme) #mainRateBar .rate-step-btn{background:rgba(15,23,42,0.10) !important;color:#0f172a !important}
+          body:not(.dark-theme) #mainRateBar .rate-hint{color:#475569 !important}
+          @media (max-width:640px){
+            .catalog-grid:not(.xl-feed-view):not(.list-view) .price-usd-val,
+            .catalog-grid:not(.xl-feed-view):not(.list-view) .box-usd-val{font-size:1.08rem !important;font-weight:900 !important}
+            .catalog-grid:not(.xl-feed-view):not(.list-view) .price-syp-val,
+            .catalog-grid:not(.xl-feed-view):not(.list-view) .box-syp-val{font-size:0.94rem !important;font-weight:900 !important}
+            .min-sale-badge{font-size:0.6rem !important;padding:1px 5px !important}
+            .btn-stepper{width:44px !important;height:44px !important;min-width:44px;min-height:44px}
+            .stepper-bar{height:44px !important;min-height:44px}
+            .input-qty-box{min-height:44px;font-size:1rem !important}
+            .search-input{min-height:48px;font-size:1rem !important}
+            .company-tab{min-height:44px}
+            .floating-quick-top-pill{padding:4px 8px !important;font-size:0.68rem !important;max-width:46vw;opacity:0.94}
+            #mainCartFloatingBar .cart-syp-total{font-size:0.74rem !important}
+          }
+          /* --- smaller text, price stays biggest (2026-12-14.24) --- */
+          .card-title{font-size:var(--synergy-name-size,0.86rem) !important;line-height:1.35 !important}
+          .card-pack,.card-pack-badge{font-size:0.7rem !important;line-height:1.35 !important}
+          .brand-title{font-size:1.02rem !important}
+          .brand-subtitle{font-size:0.7rem !important}
+          .company-tab{font-size:0.8rem !important}
+          .btn-header{font-size:0.78rem !important}
+          body.customer-mode .customer-welcome-strip{font-size:0.78rem !important}
+          #mainRateBar{font-size:0.78rem !important}
+          .price-col-unit,.price-col-box{font-size:0.7rem !important}
+          body.customer-mode .price-col-unit::after,body.customer-mode .price-col-box::after{font-size:0.56rem !important}
+          .min-sale-badge{font-size:0.58rem !important}
+          .catalog-grid:not(.xl-feed-view):not(.list-view) .price-usd-val,
+          .catalog-grid:not(.xl-feed-view):not(.list-view) .box-usd-val{font-size:1.14rem !important;font-weight:900 !important;line-height:1.15 !important}
+          .catalog-grid:not(.xl-feed-view):not(.list-view) .price-syp-val,
+          .catalog-grid:not(.xl-feed-view):not(.list-view) .box-syp-val{font-size:0.98rem !important;font-weight:900 !important;line-height:1.2 !important}
+          @media (max-width:640px){
+            .card-title{font-size:calc(var(--synergy-name-size,0.86rem) - 0.02rem) !important}
+            .catalog-grid:not(.xl-feed-view):not(.list-view) .price-usd-val,
+            .catalog-grid:not(.xl-feed-view):not(.list-view) .box-usd-val{font-size:1.16rem !important}
+            .catalog-grid:not(.xl-feed-view):not(.list-view) .price-syp-val,
+            .catalog-grid:not(.xl-feed-view):not(.list-view) .box-syp-val{font-size:0.98rem !important}
+          }
+          /* --- price column colours (owner 2026-12-17, dark
+             preview approved; light twin for saved-light users).
+             Presentation only: prices untouched. --- */
+          body.customer-mode .price-col-unit,body.customer-mode .price-col-box{border:1.5px solid #e2e8f0 !important;background:#f8fafc !important;color:#0f172a !important}
+          body.customer-mode .price-col-unit .price-usd-val,body.customer-mode .price-col-box .box-usd-val{color:#0f172a !important;font-weight:900 !important}
+          body.customer-mode .price-col-unit .price-syp-val,body.customer-mode .price-col-box .box-syp-val{color:#64748b !important}
+          body.customer-mode .price-col-unit::after,body.customer-mode .price-col-box::after{color:#ea580c !important}
+          body.customer-mode .price-col-unit.active-unit-col,body.customer-mode .price-col-box.active-unit-col{border-color:#10b981 !important;background:#ecfdf5 !important;color:#0f172a !important}
+          body.customer-mode .price-col-unit.active-unit-col .price-usd-val,body.customer-mode .price-col-box.active-unit-col .box-usd-val{color:#047857 !important}
+          body.customer-mode .price-col-unit.active-unit-col .price-syp-val,body.customer-mode .price-col-box.active-unit-col .box-syp-val{color:#0f172a !important}
+          body.customer-mode .price-col-unit.active-unit-col::after,body.customer-mode .price-col-box.active-unit-col::after{color:#059669 !important}
+          body.dark-theme.customer-mode .price-col-unit,body.dark-theme.customer-mode .price-col-box{border-color:#334155 !important;background:#1e293b !important;color:#ffffff !important}
+          body.dark-theme.customer-mode .price-col-unit .price-usd-val,body.dark-theme.customer-mode .price-col-box .box-usd-val{color:#ffffff !important}
+          body.dark-theme.customer-mode .price-col-unit .price-syp-val,body.dark-theme.customer-mode .price-col-box .box-syp-val{color:#cbd5e1 !important}
+          body.dark-theme.customer-mode .price-col-unit::after,body.dark-theme.customer-mode .price-col-box::after{color:#fb923c !important}
+          body.dark-theme.customer-mode .price-col-unit.active-unit-col,body.dark-theme.customer-mode .price-col-box.active-unit-col{border-color:#10b981 !important;background:#052e22 !important;color:#ffffff !important}
+          body.dark-theme.customer-mode .price-col-unit.active-unit-col .price-usd-val,body.dark-theme.customer-mode .price-col-box.active-unit-col .box-usd-val{color:#34d399 !important}
+          body.dark-theme.customer-mode .price-col-unit.active-unit-col .price-syp-val,body.dark-theme.customer-mode .price-col-box.active-unit-col .box-syp-val{color:#ffffff !important}
+          body.dark-theme.customer-mode .price-col-unit.active-unit-col::after,body.dark-theme.customer-mode .price-col-box.active-unit-col::after{color:#34d399 !important}
+        `;
+        document.head.appendChild(uxStyle);
+      }
+
+      const grid = document.getElementById('productsGrid');
+      const tabsBar = document.getElementById('companyTabsBar');
+      const showCompanyTabs = () => {
+        if (tabsBar && tabsBar.classList.contains('ui-off')) {
+          tabsBar.classList.remove('ui-off');
+        }
+      };
+      showCompanyTabs();
+
+      /* Default exchange rate 15900 (owner, 2026-12-15) — v2 guard.
+         The v1 one-time migration set 15900 on first load, but the
+         published page's own rate init (older zip index.html) runs
+         after this script and rewrites the stored/input rate back to
+         the old 15600 default; with the v1 flag already set, nothing
+         corrected it on reload, so customers flipped 15900 -> 15600.
+         This guard re-asserts the desired rate whenever the stored
+         or displayed value is the old default (15600, or the 13900
+         placeholder / empty) during page startup, and keeps checking
+         briefly for late async overwrites. A genuine manual change
+         (trusted input/change/click on the rate controls) is recorded
+         in synergy_rate_manual_v2 and respected, including a manual
+         choice of 15600 made after this migration. A pre-existing
+         stored value that is neither old default is treated as a
+         manual choice and left alone. */
+      try {
+        const RATE_VAL_KEY = 'synergy_exchange_rate_val';
+        const RATE_MANUAL_KEY = 'synergy_rate_manual_v2';
+        const RATE_DEFAULT = 15900;
+        const RATE_OLD_DEFAULTS = [15600, 13900];
+        let rateGuardApplying = false;
+        const rateStored = () => {
+          const v = Number(localStorage.getItem(RATE_VAL_KEY));
+          return isFinite(v) && v > 0 ? v : 0;
+        };
+        const rateManual = () => {
+          const v = Number(localStorage.getItem(RATE_MANUAL_KEY));
+          return isFinite(v) && v > 0 ? v : 0;
+        };
+        const rateDesired = () => rateManual() || RATE_DEFAULT;
+        const applyRate = value => {
+          rateGuardApplying = true;
+          try {
+            localStorage.setItem(RATE_VAL_KEY, String(value));
+            localStorage.setItem('synergy_rate_default_15900_v1', '1');
+            localStorage.setItem('synergy_rate_default_15900_v2', '1');
+            const rateInput = document.getElementById('exchangeRateInput');
+            if (rateInput) rateInput.value = String(value);
+            if (typeof onRateInputChanged === 'function') {
+              onRateInputChanged(String(value));
+            }
+          } finally {
+            rateGuardApplying = false;
+          }
+        };
+        const assertRate = () => {
+          try {
+            const desired = rateDesired();
+            const stored = rateStored();
+            const rateInput = document.getElementById('exchangeRateInput');
+            const shown = rateInput
+              ? Number(String(rateInput.value).replace(/[^\d.]/g, ''))
+              : 0;
+            const stale = v => !v || RATE_OLD_DEFAULTS.includes(v);
+            /* Respect a pre-existing non-default stored rate as manual. */
+            if (!rateManual() && stored && !stale(stored) &&
+                stored !== RATE_DEFAULT) {
+              localStorage.setItem(RATE_MANUAL_KEY, String(stored));
+              return;
+            }
+            if (desired !== RATE_OLD_DEFAULTS[0] &&
+                (stale(stored) || RATE_OLD_DEFAULTS.includes(shown))) {
+              if (stored !== desired || shown !== desired) {
+                applyRate(desired);
+              }
+            }
+          } catch (_) {}
+        };
+        const noteManualRate = () => {
+          if (rateGuardApplying) return;
+          try {
+            const rateInput = document.getElementById('exchangeRateInput');
+            const v = rateInput
+              ? Number(String(rateInput.value).replace(/[^\d.]/g, ''))
+              : rateStored();
+            if (isFinite(v) && v > 0) {
+              localStorage.setItem(RATE_MANUAL_KEY, String(v));
+              localStorage.setItem(RATE_VAL_KEY, String(v));
+            }
+          } catch (_) {}
+        };
+        document.addEventListener('input', event => {
+          if (event.isTrusted && event.target &&
+              event.target.id === 'exchangeRateInput') noteManualRate();
+        }, { capture: true, passive: true });
+        document.addEventListener('change', event => {
+          if (event.isTrusted && event.target &&
+              event.target.id === 'exchangeRateInput') noteManualRate();
+        }, { capture: true, passive: true });
+        document.addEventListener('click', event => {
+          if (!event.isTrusted || !event.target ||
+              !event.target.closest) return;
+          const btn = event.target.closest(
+            '.rate-step-btn, [onclick*="Rate"], [onclick*="rate"]');
+          if (btn) setTimeout(noteManualRate, 0);
+        }, { capture: true, passive: true });
+        assertRate();
+        document.addEventListener('DOMContentLoaded', assertRate);
+        window.addEventListener('load', assertRate);
+        window.addEventListener('pageshow', assertRate);
+        let rateGuardChecks = 0;
+        const rateGuardTimer = setInterval(() => {
+          rateGuardChecks += 1;
+          assertRate();
+          if (rateGuardChecks >= 60) clearInterval(rateGuardTimer);
+        }, 1000);
+      } catch (_) {}
+
+      if (tabsBar && 'MutationObserver' in window) {
+        new MutationObserver(showCompanyTabs)
+          .observe(tabsBar, { attributes: true, attributeFilter: ['class'] });
+      }
+
+      /* --- image prefetch + fade-in --- */
+      const markLoaded = img => img.classList.add('synergy-ux-img-loaded');
+      const loadImage = img => {
+        try {
+          if (typeof loadCatalogCardImg === 'function') loadCatalogCardImg(img);
+          else if (img.dataset && img.dataset.src && !img.getAttribute('src')) {
+            img.src = img.dataset.src;
+          }
+        } catch (_) {}
+      };
+      let imageObserver = null;
+      if ('IntersectionObserver' in window) {
+        imageObserver = new IntersectionObserver(entries => {
+          entries.forEach(entry => {
+            if (entry.isIntersecting) {
+              loadImage(entry.target);
+              imageObserver.unobserve(entry.target);
+            }
+          });
+        }, { rootMargin: '900px 0px' });
+      }
+      const scanImages = () => {
+        if (!grid) return;
+        grid.querySelectorAll('input.input-qty-box:not([aria-label])').forEach(el=>el.setAttribute('aria-label','الكمية'));
+        grid.querySelectorAll('.btn-stepper:not([aria-label])').forEach(el=>{const t=(el.textContent||'').trim();el.setAttribute('aria-label',t.includes('-')||t.includes('−')?'إنقاص الكمية':'زيادة الكمية');});
+        const cartBar=document.getElementById('mainCartFloatingBar'); if(cartBar&&!cartBar.getAttribute('aria-live'))cartBar.setAttribute('aria-live','polite');
+        grid.querySelectorAll('img.product-hero-img').forEach(img => {
+          if (img.dataset.uxObserved) return;
+          img.dataset.uxObserved = '1';
+          img.decoding = 'async';
+          if (!img.loading) img.loading = 'lazy';
+          if (!img.alt) { const t = img.closest('.product-card')?.querySelector('.card-title'); if (t && t.textContent.trim()) img.alt = t.textContent.trim(); }
+          if (img.complete && img.naturalWidth > 0) markLoaded(img);
+          else {
+            img.addEventListener('load', () => markLoaded(img), { once: true });
+            img.addEventListener('error', () => markLoaded(img), { once: true });
+          }
+          if (imageObserver && img.dataset.src && !img._loadedLazy) {
+            imageObserver.observe(img);
+          }
+        });
+      };
+
+      /* --- cold-load empty state --- */
+      const bootAt = Date.now();
+      let userInteracted = false;
+      const clearEmptyPending = () => {
+        if (!grid) return;
+        grid.querySelectorAll('.synergy-ux-empty-pending')
+          .forEach(el => el.classList.remove('synergy-ux-empty-pending'));
+        const loading = document.getElementById('synergyUxLoading');
+        if (loading) loading.remove();
+      };
+      const onInteract = () => { userInteracted = true; clearEmptyPending(); };
+      ['pointerdown', 'keydown', 'input', 'change'].forEach(type =>
+        document.addEventListener(type, onInteract, { capture: true, passive: true }));
+      const checkEmptyState = () => {
+        if (!grid) return;
+        const hasCards = !!grid.querySelector('.product-card');
+        const productsReady = (typeof currentProducts !== 'undefined' &&
+          Array.isArray(currentProducts) && currentProducts.length > 0);
+        if (hasCards || productsReady || userInteracted ||
+            Date.now() - bootAt > 7000) {
+          clearEmptyPending();
+          return;
+        }
+        let pending = false;
+        Array.from(grid.children).forEach(el => {
+          if (el.textContent &&
+              el.textContent.includes('لا توجد قطع مطابقة في هذا التبويب')) {
+            el.classList.add('synergy-ux-empty-pending');
+            pending = true;
+          }
+        });
+        if (pending && !document.getElementById('synergyUxLoading')) {
+          const loading = document.createElement('div');
+          loading.id = 'synergyUxLoading';
+          loading.innerHTML =
+            '<span class="synergy-ux-spinner"></span>جارٍ تحضير الكتالوج…';
+          grid.appendChild(loading);
+        }
+      };
+      setTimeout(clearEmptyPending, 7200);
+
+      scanImages();
+      checkEmptyState();
+      if (grid && 'MutationObserver' in window) {
+        new MutationObserver(() => { scanImages(); checkEmptyState(); })
+          .observe(grid, { childList: true });
+      }
+      /* --- welcome instruction: prices + ease of ordering --- */
+      try {
+        const welcome = document.getElementById('customerWelcomeStrip');
+        if (welcome && welcome.children.length >= 2) {
+          welcome.children[0].innerHTML =
+            '✨ أهلاً بك في كتالوج <strong>سينرجي للتوزيع</strong> — اختر الكميات من البطاقات';
+          welcome.children[1].textContent = '🛒 ثم أرسل طلبك واتساب';
+        }
+      } catch (_) {}
+
+      /* --- dark by default (owner 2026-12-17) ---
+         catalog-loader already applied dark in <head> when no saved
+         choice exists; this guard re-asserts it briefly in case the
+         shell's own init strips it, and records the user's own
+         toggle so a saved light choice is respected forever. */
+      try {
+        let themeUserToggled = false;
+        const savedThemeChoice = () => {
+          try {
+            const own = localStorage.getItem('synergy_theme_choice_v1');
+            if (own === 'dark' || own === 'light') return own;
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i) || '';
+              if (!/theme|dark/i.test(k)) continue;
+              const v = String(localStorage.getItem(k) || '').toLowerCase();
+              if (v === 'light' || v === 'false' || v === '0') return 'light';
+              if (v === 'dark' || v === 'true' || v === '1') return 'dark';
+            }
+          } catch (_) {}
+          return window.__synergyThemeChoice || null;
+        };
+        const assertDarkDefault = () => {
+          try {
+            if (themeUserToggled) return;
+            if (savedThemeChoice() === 'light') return;
+            if (!document.body.classList.contains('dark-theme')) {
+              document.body.classList.add('dark-theme');
+            }
+          } catch (_) {}
+        };
+        assertDarkDefault();
+        [300, 1000, 2500].forEach(ms => setTimeout(assertDarkDefault, ms));
+        document.addEventListener('click', event => {
+          try {
+            const btn = event.target && event.target.closest &&
+              event.target.closest('button[onclick*="toggleDarkMode"]');
+            if (!btn) return;
+            themeUserToggled = true;
+            setTimeout(() => {
+              try {
+                const choice = document.body.classList.contains('dark-theme')
+                  ? 'dark' : 'light';
+                localStorage.setItem('synergy_theme_choice_v1', choice);
+                window.__synergyThemeChoice = choice;
+                document.documentElement.classList.toggle(
+                  'synergy-dark-default', choice === 'dark');
+              } catch (_) {}
+              syncThemeIcon();
+            }, 60);
+          } catch (_) {}
+        }, { capture: true, passive: true });
+      } catch (_) {}
+
+      /* --- floating send label text (owner 2026-12-17) --- */
+      try {
+        const fixFloatingLabel = () => {
+          try {
+            document.querySelectorAll(
+              '#mainCartFloatingBar .wa-btn-label').forEach(el => {
+              if (el.textContent.trim() !== 'إرسال الطلب') {
+                el.textContent = 'إرسال الطلب';
+              }
+            });
+          } catch (_) {}
+        };
+        fixFloatingLabel();
+        const bar = document.getElementById('mainCartFloatingBar');
+        if (bar && 'MutationObserver' in window) {
+          new MutationObserver(fixFloatingLabel)
+            .observe(bar, { childList: true, subtree: true,
+                            characterData: true });
+        }
+      } catch (_) {}
+
+      /* --- theme toggle icon reflects current mode --- */
+      const syncThemeIcon = () => {
+        try {
+          const btn = document.querySelector(
+            'button[onclick*="toggleDarkMode"]');
+          if (!btn) return;
+          const dark = document.body.classList.contains('dark-theme');
+          btn.textContent = dark ? '☀️' : '🌙';
+          btn.setAttribute('aria-label',
+            dark ? 'التبديل للوضع الفاتح' : 'التبديل للوضع الليلي');
+          btn.title = dark ? 'الوضع الفاتح' : 'الوضع الليلي';
+        } catch (_) {}
+      };
+      syncThemeIcon();
+
+      /* --- hide floating pill/cart while any sheet or modal is open --- */
+      const syncOverlayState = () => {
+        try {
+          const open = !!document.querySelector(
+            '.modal-overlay.active, .bottom-sheet-overlay.active');
+          document.body.classList.toggle('synergy-overlay-open', open);
+        } catch (_) {}
+      };
+      syncOverlayState();
+      if ('MutationObserver' in window) {
+        new MutationObserver(mutations => {
+          const relevant = mutations.some(m =>
+            m.target === document.body ||
+            (m.target.classList &&
+              (m.target.classList.contains('modal-overlay') ||
+               m.target.classList.contains('bottom-sheet-overlay'))));
+          if (relevant) { syncThemeIcon(); syncOverlayState(); }
+        }).observe(document.body,
+            { attributes: true, attributeFilter: ['class'], subtree: true });
+      }
+
+      /* --- precise unit/box USD display (2026-12-12) ---
+         The deployed page is site/index.html from the images zip and
+         shows unit/box USD rounded to 2 decimals while SYP is computed
+         from the unrounded value (e.g. $0.19 next to 2,995 SYP at rate
+         15600, although 0.19 x 15600 = 2,964). Until/unless the Pages
+         workflow formatUSDUnit patch can land, derive the displayed
+         USD from the displayed SYP / current rate and format it with
+         the same rule as formatUSDUnit in root index.html, so
+         displayed USD x rate ~= displayed SYP ($0.192 x 15600 = 2,995).
+         Presentation only: totals, invoices, cart math and order logic
+         are untouched. Idempotent: if the workflow patch lands later,
+         rewriting an already-precise USD from SYP/rate yields the same
+         text, and we only write when the text actually changes, so
+         our own mutations cannot loop. */
+      const formatUSDUnitPrecise = num => {
+        const v = Number(num);
+        if (!isFinite(v)) return '$0.00';
+        const abs = Math.abs(v);
+        const decimals = abs < 1 ? 4 : (abs < 100 ? 3 : 2);
+        let text = v.toFixed(decimals);
+        if (text.includes('.')) {
+          text = text.replace(/0+$/, '').replace(/\.$/, '');
+          const frac = (text.split('.')[1] || '').length;
+          if (frac < 2) text += (frac === 0 ? '.00' : '0');
+        }
+        return '$' + text;
+      };
+      const currentExchangeRate = () => {
+        try {
+          if (typeof exchangeRate !== 'undefined' &&
+              Number(exchangeRate) > 0) return Number(exchangeRate);
+        } catch (_) {}
+        const input = document.getElementById('exchangeRateInput');
+        const fromInput = input ? Number(String(input.value)
+          .replace(/[^\d.]/g, '')) : 0;
+        return fromInput > 0 ? fromInput : 15900;
+      };
+      const parseDisplayedSYP = text => {
+        const normalized = String(text || '')
+          .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+          .replace(/,/g, '');
+        const match = normalized.match(/\d+(?:\.\d+)?/);
+        const value = match ? Number(match[0]) : 0;
+        return value > 0 ? value : 0;
+      };
+      let rewritingPrices = false;
+      const rewriteUnitPrices = () => {
+        if (rewritingPrices) return;
+        if (!document.body.classList.contains('customer-mode')) return;
+        rewritingPrices = true;
+        try {
+          const rate = currentExchangeRate();
+          document.querySelectorAll('.price-col-unit, .price-col-box')
+            .forEach(col => {
+              const usdEl = col.querySelector(
+                '.price-usd-val, .box-usd-val');
+              const sypEl = col.querySelector(
+                '.price-syp-val, .box-syp-val');
+              if (!usdEl || !sypEl) return;
+              const syp = parseDisplayedSYP(sypEl.textContent);
+              if (!syp) return;
+              const precise = formatUSDUnitPrecise(syp / rate);
+              /* Preserve any label prefix (static lightbox placeholder
+                 shows e.g. "القطعة: $0.19"); card/lightbox renders are
+                 a bare "$x.xx", so this is normally a full replace. */
+              const current = usdEl.textContent || '';
+              if (!/\$[\d,]+(?:\.\d+)?/.test(current)) return;
+              const next = current.replace(
+                /\$[\d,]+(?:\.\d+)?/, precise);
+              if (next !== current) usdEl.textContent = next;
+            });
+        } catch (_) {
+        } finally {
+          rewritingPrices = false;
+        }
+      };
+      let priceRewriteScheduled = false;
+      const schedulePriceRewrite = () => {
+        if (priceRewriteScheduled) return;
+        priceRewriteScheduled = true;
+        const run = () => {
+          priceRewriteScheduled = false;
+          rewriteUnitPrices();
+        };
+        if ('requestAnimationFrame' in window) {
+          requestAnimationFrame(run);
+        } else {
+          setTimeout(run, 16);
+        }
+      };
+      rewriteUnitPrices();
+      if ('MutationObserver' in window) {
+        /* Cards re-render on filter/search, SYP texts change on rate
+           or rounding changes, lightbox content is rebuilt on open —
+           all surface as childList/characterData mutations. The scan
+           is debounced to one animation frame and writes only on
+           actual change, so it settles instead of looping. */
+        new MutationObserver(mutations => {
+          const relevant = mutations.some(m => {
+            const node = m.target.nodeType === 1
+              ? m.target : m.target.parentElement;
+            if (node && node.closest &&
+                node.closest('.price-col-unit, .price-col-box')) {
+              return true;
+            }
+            return Array.from(m.addedNodes || []).some(added =>
+              added.nodeType === 1 &&
+              (added.classList.contains('price-col-unit') ||
+               added.classList.contains('price-col-box') ||
+               (added.querySelector &&
+                added.querySelector('.price-col-unit, .price-col-box'))));
+          });
+          if (relevant) schedulePriceRewrite();
+        }).observe(document.body,
+            { childList: true, characterData: true, subtree: true });
+        /* Returning from admin to customer mode re-enables rewriting. */
+        new MutationObserver(schedulePriceRewrite)
+          .observe(document.body,
+            { attributes: true, attributeFilter: ['class'] });
+      }
+      document.addEventListener('input', event => {
+        if (event.target && event.target.id === 'exchangeRateInput') {
+          schedulePriceRewrite();
+        }
+      }, { capture: true, passive: true });
+
+      window.__synergyCustomerUx = {
+        scanImages, checkEmptyState, showCompanyTabs, rewriteUnitPrices
+      };
+    } catch (_) { /* presentation only — never break the storefront */ }
+  })();
+
+  /* ===== تصفير السلة بعد «تم الطلب» (owner request 2026-12-14) =====
+     When an order is moved to «تم الطلب» (single card button or the
+     bulk move), zero the cart quantities automatically — but only
+     when the completed order is the one currently open in the cart
+     (or the cart carries its name), so marking an old order done
+     never wipes a different customer's unsaved cart. Order history
+     itself is untouched. */
+  (function clearCartAfterCompleted() {
+    function newlyCompleted(before) {
+      try {
+        if (typeof ordersHistoryList === 'undefined' ||
+            !Array.isArray(ordersHistoryList)) return [];
+        return ordersHistoryList.filter(o => o && o.isCompleted &&
+          before.get(String(o.id)) === false);
+      } catch (_) { return []; }
+    }
+    function snapshotCompleted() {
+      const map = new Map();
+      try {
+        if (typeof ordersHistoryList !== 'undefined' &&
+            Array.isArray(ordersHistoryList)) {
+          ordersHistoryList.forEach(o => {
+            if (o) map.set(String(o.id), Boolean(o.isCompleted));
+          });
+        }
+      } catch (_) {}
+      return map;
+    }
+    function maybeClearCart(done) {
+      if (!done.length) return;
+      try {
+        if (typeof currentProducts === 'undefined' ||
+            !Array.isArray(currentProducts)) return;
+        const editingId = (typeof currentEditingHistoryOrderId !==
+          'undefined' && currentEditingHistoryOrderId != null)
+          ? String(currentEditingHistoryOrderId) : null;
+        const cartName = (typeof currentOrderName !== 'undefined')
+          ? String(currentOrderName || '').trim() : '';
+        const isOpenOrder = done.some(o =>
+          (editingId && String(o.id) === editingId) ||
+          (!editingId && cartName &&
+            String(o.name || '').trim() === cartName));
+        if (!isOpenOrder) return;
+        if (!currentProducts.some(p => p &&
+            Number(p.orderedQty) > 0)) return;
+        currentProducts.forEach(p => {
+          if (!p) return;
+          p.orderedQty = 0;
+          p.flavorQuantities = {};
+        });
+        try { currentOrderName = ''; } catch (_) {}
+        try { currentEditingHistoryOrderId = null; } catch (_) {}
+        if (typeof saveCurrentOrderMeta === 'function') {
+          saveCurrentOrderMeta();
+        }
+        if (typeof syncOrderNameUI === 'function') syncOrderNameUI();
+        if (typeof saveOrders === 'function') saveOrders();
+        if (typeof renderCatalog === 'function') renderCatalog();
+        if (typeof updateHubTotals === 'function') updateHubTotals();
+        if (typeof renderQuickCartDrawer === 'function') {
+          renderQuickCartDrawer();
+        }
+        if (typeof showToast === 'function') {
+          showToast('🧹 تم تصفير السلة');
+        }
+      } catch (_) { /* never break the completion flow */ }
+    }
+    function hook(name) {
+      try {
+        const original = (typeof window[name] === 'function')
+          ? window[name] : null;
+        if (!original || original.__synergyClearAfterDone) return false;
+        const wrapper = function (...args) {
+          const before = snapshotCompleted();
+          const result = original.apply(this, args);
+          const done = newlyCompleted(before);
+          /* Daily-sales copy: each newly completed invoice goes
+             to the Sheet (queued offline, deduped by id there). */
+          done.forEach(captureCompletedSheetOrder);
+          maybeClearCart(done);
+          return result;
+        };
+        wrapper.__synergyClearAfterDone = true;
+        window[name] = wrapper;
+        return true;
+      } catch (_) { return false; }
+    }
+    /* Page functions are global declarations; they exist by the time
+       this injected script runs, but retry briefly just in case. */
+    let tries = 0;
+    const install = () => {
+      const a = hook('moveSingleOrderToCompleted');
+      const b = hook('moveDoneOrdersToCompletedList');
+      if ((!a || !b) && ++tries < 20) setTimeout(install, 500);
+    };
+    install();
+    /* «تم الطلب» button in the main interface, next to «✕ إنهاء» in
+       the active-invoice quick bar (owner request 2026-12-14):
+       saves any edits first, then completes + zeroes the cart. */
+    function completeOpenOrder() {
+      try {
+        if (typeof isCustomerMode !== 'undefined' && isCustomerMode) {
+          return;
+        }
+        let orderId = (typeof currentEditingHistoryOrderId !==
+          'undefined') ? currentEditingHistoryOrderId : null;
+        if (!orderId) {
+          if (typeof showToast === 'function') {
+            showToast('⚠️ ما في فاتورة مفتوحة');
+          }
+          return;
+        }
+        const hasQty = typeof currentProducts !== 'undefined' &&
+          Array.isArray(currentProducts) &&
+          currentProducts.some(p => p && Number(p.orderedQty) > 0);
+        if (hasQty &&
+            typeof commitOrderRecordToHistory === 'function') {
+          const ok = commitOrderRecordToHistory(
+            String(currentOrderName || '').trim(), false);
+          if (!ok) return;
+          orderId = currentEditingHistoryOrderId || orderId;
+        }
+        if (typeof window.moveSingleOrderToCompleted === 'function') {
+          window.moveSingleOrderToCompleted(orderId);
+        }
+      } catch (_) { /* never break the page */ }
+    }
+    function installButton() {
+      try {
+        if (document.getElementById('btnQuickCompleteOrder')) {
+          return true;
+        }
+        const exitBtn = document.querySelector(
+          '#activeInvoiceQuickBar .btn-quick-exit-inv');
+        if (!exitBtn || !exitBtn.parentNode) return false;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'btnQuickCompleteOrder';
+        btn.className = 'btn-quick-save-inv';
+        btn.style.background = 'rgba(16,185,129,0.92)';
+        btn.textContent = '✅ تم الطلب';
+        btn.title = 'نقل الفاتورة المفتوحة إلى تم الطلب وتصفير السلة';
+        btn.addEventListener('click', completeOpenOrder);
+        exitBtn.parentNode.insertBefore(btn, exitBtn);
+        return true;
+      } catch (_) { return false; }
+    }
+    let btnTries = 0;
+    const installBtn = () => {
+      if (!installButton() && ++btnTries < 20) {
+        setTimeout(installBtn, 500);
+      }
+    };
+    installBtn();
+    window.__synergyClearCartAfterCompleted = {
+      maybeClearCart, completeOpenOrder
+    };
+  })();
+
+  /* ================= representative (مندوب) login =================
+     Essa wants to flip from customer mode to rep mode IN THIS PAGE,
+     like the old file, instead of being taken to admin.html. The
+     deployed page still contains the full in-page rep tools
+     (productEditModal, add/hide/history header buttons, edit guards
+     keyed on the lexical `isCustomerMode`); the public build just
+     forces isCustomerMode = true and toggleCustomerMode() is a stub.
+     So after the same Supabase auth + catalog_admins verification
+     admin.html uses, we flip `isCustomerMode` off and call the
+     page's own applyCustomerModeUI()/renderCatalog() — no navigation.
+     The page's own saveProductsList() is local-only, so publishing
+     goes through publishCatalogFromPage() above (correct
+     catalog_state payload, order fields reset, data: images uploaded
+     to storage). admin.html stays available from the panel, already
+     logged in via the shared session keys. Customers who never log
+     in see only the small button — no editing UI. */
+  /* === rep login start === */
+  (function repLogin() {
+    const EDITOR_SESSION_KEY = 'synergy_admin_session';
+    let repSession = null;
+    /* Remember-this-device (owner request 2026-12-13): session
+       persists in localStorage across tab/browser closes and
+       rep mode auto-activates on load after re-verification.
+       Trusted device only — logout clears it completely. */
+    let repRememberDevice = true;
+    const REMEMBER_FLAG_KEY = 'synergy_rep_remember_v1';
+    let repVerified = false;
+    /* Offline-trusted: a remembered session exists on this device
+       but admin verification could not run (no net / expired
+       access token). Rep mode stays on locally so the owner is
+       not «logged out» offline; every cloud write still needs a
+       valid token server-side (RLS), and verification + refresh
+       rerun automatically when the net returns. Customers on
+       devices without a stored session are unaffected. */
+    let repOfflineTrusted = false;
+    const repLoggedIn = () => repVerified || repOfflineTrusted;
+    let repModeActive = false;
+    /* Auth-recovery state (see rep auth recovery block):
+       single-flight refresh, a backoff gate so a dead token
+       cannot hammer the DB every 2s tick, and a terminal
+       expired flag that turns status lines into a re-login
+       prompt instead of perpetual HTTP 401. */
+    let repRefreshInFlight = null;
+    let repRefreshOnceInFlight = null;
+    let repAuthRetryAfter = 0;
+    let repSessionExpired = false;
+    let repButton = null;
+    let repOverlay = null;
+    /* Auto-publish state (see auto-publish section below). */
+    const PUBLISH_PENDING_KEY = 'synergy_rep_publish_pending_v1';
+    let catalogHookInstalled = false;
+    let companyOrderHookInstalled = false;
+    let baselineCatalogText = null;
+    let autoPublishTimer = null;
+    let autoPublishInFlight = false;
+    let autoPublishQueued = false;
+    let pendingRetryActive = false;
+    let generatingOffline = false;
+    /* Order-record live sync state (see order sync section). */
+    let ordersListOpen = false;
+    let ordersRefreshTimer = null;
+    let ordersWatchTimer = null;
+    let ordersFetchInFlight = false;
+    let ordersPollInFlight = false;
+    let knownOrderIds = null;
+    /* Rep orders list cache: id -> {u, row}; signature of the
+       last rendered id+updated_at list, so the 2s refresh is a
+       tiny id/updated_at query and re-renders only on change. */
+    let repOrdersCache = {};
+    let repOrdersSignature = '';
+    /* Realtime (Phoenix websocket) state — see realtime block
+       after history sync. Declared here because histIdleStatus
+       and the polling gates read rtJoined. */
+    let rtSocket = null;
+    let rtJoined = false;
+    let rtWanted = false;
+    let rtJoinRef = null;
+    let rtRefSeq = 0;
+    let rtHeartbeatTimer = null;
+    let rtHeartbeatRef = null;
+    let rtReconnectTimer = null;
+    let rtReconnectAttempts = 0;
+    let rtJoinTimer = null;
+    let rtSyncTimer = null;
+    let rtSyncChangedIds = {};
+    let rtSyncInsertId = null;
+    let rtTokenTimer = null;
+    let rtLastToken = '';
+    let rtLastError = '';
+    let lastOrdersWatchPollAt = 0;
+    let lastOrdersListRefreshAt = 0;
+    let lastHistLightAt = 0;
+    /* Polling is the fallback: 2s normally, relaxed to 15s
+       while the realtime socket is joined (events trigger an
+       immediate incremental sync instead). */
+    function rtPollIntervalMs() {
+      return rtJoined ? 15000 : 2000;
+    }
+
+    const repError = (message, code) => {
+      const error = new Error(message);
+      error.repCode = code || 'error';
+      return error;
+    };
+    const readStoredSession = () => {
+      /* Remembered (localStorage) first, then tab-scoped. The
+         source sets repRememberDevice so token rotation keeps
+         persisting to the same place. */
+      const sources = [
+        [window.localStorage, true],
+        [window.sessionStorage, false]
+      ];
+      for (const [storage, remembered] of sources) {
+        for (const key of [EDITOR_SESSION_KEY, SESSION_KEY]) {
+          try {
+            const parsed = JSON.parse(
+              storage.getItem(key) || 'null');
+            if (parsed && parsed.access_token &&
+                parsed.user && parsed.user.id) {
+              /* Legacy tab-scoped sessions (from before the
+                 checkbox existed) migrate to remembered on
+                 restore; only an explicit uncheck ('0') keeps
+                 sessionStorage-only behavior. */
+              let flag = null;
+              try {
+                flag = window.localStorage
+                  .getItem(REMEMBER_FLAG_KEY);
+              } catch (_) {}
+              repRememberDevice = remembered || flag !== '0';
+              return parsed;
+            }
+          } catch (_) {}
+        }
+      }
+      return null;
+    };
+    const storeSession = (auth, remember) => {
+      if (typeof remember === 'boolean') {
+        repRememberDevice = remember;
+      }
+      repSession = auth;
+      session = auth;
+      repSessionExpired = false;
+      repAuthRetryAfter = 0;
+      try {
+        const keep = repRememberDevice
+          ? window.localStorage : window.sessionStorage;
+        const drop = repRememberDevice
+          ? window.sessionStorage : window.localStorage;
+        keep.setItem(SESSION_KEY, JSON.stringify(auth));
+        keep.setItem(EDITOR_SESSION_KEY, JSON.stringify(auth));
+        window.localStorage.setItem(REMEMBER_FLAG_KEY,
+          repRememberDevice ? '1' : '0');
+        drop.removeItem(SESSION_KEY);
+        drop.removeItem(EDITOR_SESSION_KEY);
+      } catch (_) {}
+      try { showSession(); } catch (_) {}
+      /* Keep the realtime channel authenticated across token
+         refreshes (access_token event) and schedule the next
+         refresh before expiry. No-op until the socket exists. */
+      try { rtOnSessionStored(auth); } catch (_) {}
+    };
+    /* Flip the page between customer view and rep mode in place.
+       `isCustomerMode` is a top-level `let` in the page script, so it
+       is assignable from here; applyCustomerModeUI() then toggles the
+       body.customer-mode class that hides/shows every edit tool. */
+    function setRepMode(on) {
+      if (on && !repLoggedIn()) return false;
+      repModeActive = Boolean(on);
+      try { isCustomerMode = !repModeActive; } catch (_) {}
+      try {
+        if (repModeActive) {
+          window.sessionStorage.setItem(
+            'synergy_session_unlocked', 'true');
+        } else {
+          window.sessionStorage.removeItem('synergy_session_unlocked');
+        }
+      } catch (_) {}
+      try {
+        if (typeof applyCustomerModeUI === 'function') {
+          applyCustomerModeUI();
+        } else {
+          document.body.classList.toggle(
+            'customer-mode', !repModeActive);
+        }
+      } catch (_) {
+        try {
+          document.body.classList.toggle(
+            'customer-mode', !repModeActive);
+        } catch (__) {}
+      }
+      try {
+        if (typeof buildCompanyTabs === 'function') buildCompanyTabs();
+      } catch (_) {}
+      try {
+        if (typeof renderCatalog === 'function') renderCatalog();
+      } catch (_) {}
+      updateRepUI();
+      if (repModeActive) {
+        try { installCatalogHooks(); } catch (_) {}
+        try {
+          if (readPublishPending()) {
+            /* Edits from an earlier (possibly offline) session are
+               waiting: publish them once the loaded catalog matches
+               the pending snapshot. */
+            attemptPendingPublish();
+          } else if (baselineCatalogText === null) {
+            const snap = catalogSnapshot();
+            if (snap) baselineCatalogText = snap.text;
+          }
+        } catch (_) {}
+      }
+      return repModeActive;
+    }
+
+    const clearStoredSession = () => {
+      repSession = null;
+      repVerified = false;
+      repOfflineTrusted = false;
+      stopOrderWatch();
+      stopHistorySync();
+      stopOrdersAutoRefresh();
+      if (autoPublishTimer) {
+        clearTimeout(autoPublishTimer);
+        autoPublishTimer = null;
+      }
+      /* The pending-publish flag deliberately survives logout: the
+         edits are still unpublished and the next verified login
+         publishes them. */
+      if (repModeActive) setRepMode(false);
+      session = null;
+      try {
+        for (const storage of
+            [window.sessionStorage, window.localStorage]) {
+          storage.removeItem(SESSION_KEY);
+          storage.removeItem(EDITOR_SESSION_KEY);
+        }
+        window.sessionStorage.removeItem('synergy_session_unlocked');
+        window.localStorage.removeItem(REMEMBER_FLAG_KEY);
+      } catch (_) {}
+      try { showSession(); } catch (_) {}
+    };
+
+    async function verifyRepAdmin(auth) {
+      let response;
+      try {
+        response = await fetch(SB_URL +
+          '/rest/v1/catalog_admins?select=user_id&user_id=eq.' +
+          encodeURIComponent(auth.user.id), {
+          headers: {
+            apikey: SB_KEY,
+            Authorization: 'Bearer ' + auth.access_token
+          }
+        });
+      } catch (_) {
+        throw repError('تعذر الاتصال لفحص صلاحية المندوب. ' +
+          'تحقق من النت وحاول مجدداً.', 'network');
+      }
+      if (response.status === 401 || response.status === 403) {
+        throw repError('انتهت صلاحية الجلسة.', 'expired');
+      }
+      if (!response.ok) {
+        throw repError('تعذر فحص صلاحية المندوب (HTTP ' +
+          response.status + '). حاول مجدداً.', 'network');
+      }
+      let rows = null;
+      try { rows = await response.json(); } catch (_) {}
+      if (!Array.isArray(rows) || !rows.length) {
+        throw repError('كلمة المرور صحيحة، لكن هالحساب مو مضاف ' +
+          'كمدير/مندوب للكتالوج، فما بيقدر يفتح وضع المندوب.',
+          'not-admin');
+      }
+      return true;
+    }
+
+    /* === rep auth recovery start ===
+       Owner screenshot 2026-12-13: rep still shown logged in,
+       but order sync stuck on HTTP 401. Root cause: the access
+       token expired (~1h) while the tab was hidden/asleep —
+       proactive refresh timers are throttled then — and no REST
+       sync path ever recovered from a 401: every 2s tick reused
+       the dead token forever. Worse, a refresh that succeeded
+       server-side but whose admin-verify then hit a network
+       error was never stored, so the rotated (single-use)
+       refresh token was lost and every later refresh failed.
+       Fix: typed refresh results (network vs invalid), single-
+       flight refresh shared by the proactive timer and 401
+       handlers, store-before-verify so rotation always
+       persists to both stored keys, one retry after a
+       successful refresh, and a graceful terminal state
+       («انتهت الجلسة، سجّل دخول المندوب من جديد») with polling
+       stopped when the refresh token itself is dead. Local
+       orders are never touched by any of this. */
+    function refreshRepSessionDetailed(auth) {
+      if (!auth || !auth.refresh_token) {
+        return Promise.resolve({ auth: null, error: 'invalid' });
+      }
+      const token = auth.refresh_token;
+      if (repRefreshInFlight &&
+          repRefreshInFlight.token === token) {
+        return repRefreshInFlight.promise;
+      }
+      const promise = (async () => {
+        let response;
+        try {
+          response = await fetch(SB_URL +
+            '/auth/v1/token?grant_type=refresh_token', {
+            method: 'POST',
+            headers: { apikey: SB_KEY,
+              'Content-Type': 'application/json' },
+            body: JSON.stringify({ refresh_token: token })
+          });
+        } catch (_) { return { auth: null, error: 'network' }; }
+        if (!response.ok) {
+          /* 429/5xx are transient; 400/401/403 mean the refresh
+             token is dead (revoked/rotated/reused) for good. */
+          const transient = response.status === 429 ||
+            response.status >= 500;
+          return { auth: null,
+            error: transient ? 'network' : 'invalid' };
+        }
+        let fresh = null;
+        try { fresh = await response.json(); } catch (_) {}
+        return (fresh && fresh.access_token &&
+            fresh.user && fresh.user.id)
+          ? { auth: fresh, error: '' }
+          : { auth: null, error: 'invalid' };
+      })();
+      repRefreshInFlight = { token, promise };
+      const clear = () => {
+        if (repRefreshInFlight &&
+            repRefreshInFlight.promise === promise) {
+          repRefreshInFlight = null;
+        }
+      };
+      promise.then(clear, clear);
+      return promise;
+    }
+    async function refreshRepSession(auth) {
+      const result = await refreshRepSessionDetailed(auth);
+      return result.auth || null;
+    }
+    function expireRepSession() {
+      if (repSessionExpired && !repVerified) return false;
+      repSessionExpired = true;
+      repAuthRetryAfter = Date.now() + 30000;
+      /* Stops watch/history/realtime/orders polling, drops rep
+         mode and the dead stored session. Local order record
+         (localStorage/IndexedDB) is deliberately untouched. */
+      clearStoredSession();
+      try { updateRepUI(); } catch (_) {}
+      const message =
+        'انتهت الجلسة، سجّل دخول المندوب من جديد';
+      try { histSetStatus(message); } catch (_) {}
+      try { repStatus(message, true); } catch (_) {}
+      try { repToast('⚠️ ' + message); } catch (_) {}
+      try {
+        const stamp =
+          document.getElementById('synergyRepOrdersStamp');
+        if (stamp) {
+          stamp.textContent = '⚠️ ' + message;
+        } else if (ordersListOpen) {
+          const list =
+            document.getElementById('synergyRepOrdersList');
+          if (list) list.textContent = message;
+        }
+      } catch (_) {}
+      return true;
+    }
+    /* Refresh the CURRENT session once (shared by concurrent
+       401s and the proactive realtime timer), persist the
+       rotated tokens before verifying, and expire gracefully
+       only when the refresh token is definitively dead. A
+       network failure keeps the session and backs off 30s. */
+    function refreshRepSessionOnce() {
+      if (repRefreshOnceInFlight) return repRefreshOnceInFlight;
+      const startToken = repSession && repSession.refresh_token;
+      const promise = (async () => {
+        if (!repSession || !startToken) {
+          expireRepSession();
+          return { ok: false, error: 'invalid' };
+        }
+        const result =
+          await refreshRepSessionDetailed(repSession);
+        /* Logged out (or a different login) while refreshing:
+           never store over it, never expire the new session. */
+        if (!repSession ||
+            repSession.refresh_token !== startToken) {
+          return { ok: false, error: 'superseded' };
+        }
+        if (!result.auth) {
+          if (result.error === 'network') {
+            repAuthRetryAfter = Date.now() + 30000;
+            return { ok: false, error: 'network' };
+          }
+          expireRepSession();
+          return { ok: false, error: 'invalid' };
+        }
+        /* Rotation persisted to BOTH stored keys (and
+           pushed to the realtime channel) before verify: a
+           network blip in verify must not lose the new
+           single-use refresh token. */
+        storeSession(result.auth);
+        try {
+          await verifyRepAdmin(result.auth);
+        } catch (error) {
+          if (error && error.repCode === 'network') {
+            /* Fresh token stored; RLS still enforces admin on
+               every REST call. Keep syncing. */
+            return { ok: true, error: 'network-verify' };
+          }
+          if (repSession &&
+              repSession.access_token ===
+                result.auth.access_token) {
+            expireRepSession();
+          }
+          return { ok: false,
+            error: (error && error.repCode) || 'invalid' };
+        }
+        return { ok: true, error: '' };
+      })();
+      repRefreshOnceInFlight = promise;
+      const clear = () => {
+        if (repRefreshOnceInFlight === promise) {
+          repRefreshOnceInFlight = null;
+        }
+      };
+      promise.then(clear, clear);
+      return promise;
+    }
+    /* Authenticated orders/history REST fetch with 401
+       recovery: refresh once, retry once. During the network
+       backoff window a 401 is returned as-is without another
+       refresh attempt, so ticks cannot hammer auth. */
+    async function repAuthFetch(url, options, timeoutMs) {
+      options = options || {};
+      const build = () => Object.assign({}, options, {
+        headers: Object.assign({}, options.headers || {}, {
+          apikey: SB_KEY,
+          Authorization: 'Bearer ' +
+            ((repSession && repSession.access_token) || ''),
+          /* Without this, fetch sends a string body as
+             text/plain and PostgREST rejects EVERY history
+             upsert (415) while GETs keep working — owner
+             2026-12-13: site-orders list synced realtime but
+             all 234 history orders stayed pending. The
+             storefront insert always set it; this path did not. */
+          ...(options.body
+            ? { 'Content-Type': 'application/json' } : {})
+        })
+      });
+      const response = await syncFetch(url, build(), timeoutMs);
+      if (response.status !== 401 || !repVerified ||
+          !repSession) {
+        return response;
+      }
+      if (Date.now() < repAuthRetryAfter) return response;
+      const refreshed = await refreshRepSessionOnce();
+      if (!refreshed.ok) return response;
+      const retry = await syncFetch(url, build(), timeoutMs);
+      if (retry.status === 401) {
+        /* Even a freshly refreshed, admin-verified token is
+           rejected (revoked/clock skew): prompt re-login
+           instead of looping on 401 every tick. */
+        expireRepSession();
+      }
+      return retry;
+    }
+    /* === rep auth recovery end === */
+
+    async function attemptRepLogin(email, password, remember) {
+      const cleanEmail = String(email || '').trim();
+      if (!cleanEmail || !password) {
+        throw repError('أدخل البريد وكلمة المرور.', 'missing');
+      }
+      let response;
+      try {
+        response = await fetch(SB_URL +
+          '/auth/v1/token?grant_type=password', {
+          method: 'POST',
+          headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password })
+        });
+      } catch (_) {
+        throw repError('تعذر الاتصال بخدمة تسجيل الدخول. ' +
+          'تحقق من النت وحاول مجدداً.', 'network');
+      }
+      let auth = {};
+      try { auth = await response.json(); } catch (_) {}
+      if (!response.ok) {
+        const code = auth.error_code || auth.code || '';
+        const msg = auth.msg || auth.message ||
+          auth.error_description || '';
+        if (code === 'email_not_confirmed' ||
+            /email not confirmed/i.test(msg)) {
+          throw repError('البريد الإلكتروني غير مؤكّد. أكّده من ' +
+            'Supabase Authentication ثم أعد المحاولة.',
+            'email-not-confirmed');
+        }
+        if (response.status === 400 ||
+            /invalid login credentials/i.test(msg)) {
+          throw repError('البريد أو كلمة المرور غير صحيحة.',
+            'bad-credentials');
+        }
+        throw repError(msg ||
+          ('تعذر تسجيل الدخول (HTTP ' + response.status + ').'),
+          'auth-failed');
+      }
+      if (!auth.access_token || !auth.user || !auth.user.id) {
+        throw repError('استجابة تسجيل الدخول غير مكتملة من Supabase.',
+          'auth-failed');
+      }
+      /* A valid login alone grants nothing: the account must be in
+         catalog_admins, exactly as admin.html requires. Nothing is
+         stored unless this check passes. */
+      await verifyRepAdmin(auth);
+      storeSession(auth, remember !== false);
+      repVerified = true;
+      repOfflineTrusted = false;
+      startOrderWatch();
+      startHistorySync();
+      setRepMode(true);
+      return auth;
+    }
+
+    async function restoreRepSession() {
+      const candidate = readStoredSession();
+      if (!candidate) { updateRepUI(); return false; }
+      /* Remembered device: turn rep mode on immediately from the
+         stored session, before any network check, so reopening
+         offline (or with an expired access token) keeps the
+         owner logged in locally. Verification below still runs;
+         a definitive not-admin / dead-refresh result clears it,
+         a network failure keeps it and retries on 'online'. */
+      if (repRememberDevice && !repVerified) {
+        repSession = candidate;
+        session = candidate;
+        repOfflineTrusted = true;
+        try { installCatalogHooks(); } catch (_) {}
+        setRepMode(true);
+        updateRepUI();
+      }
+      try {
+        await verifyRepAdmin(candidate);
+        storeSession(candidate);
+        repVerified = true;
+        repOfflineTrusted = false;
+        startOrderWatch();
+        startHistorySync();
+        /* Remembered device: land straight in rep mode. */
+        if (repRememberDevice) setRepMode(true);
+        updateRepUI();
+        try { installCatalogHooks(); } catch (_) {}
+        try { attemptPendingPublish(); } catch (_) {}
+        return true;
+      } catch (error) {
+        if (error.repCode === 'expired') {
+          const refreshed =
+            await refreshRepSessionDetailed(candidate);
+          if (refreshed.auth) {
+            /* Persist rotation BEFORE verify (see auth recovery
+               block): if verify hits a network error, the new
+               single-use refresh token must survive for the
+               next restore attempt. Nothing is granted until
+               verify passes (repVerified stays false). */
+            storeSession(refreshed.auth);
+            try {
+              await verifyRepAdmin(refreshed.auth);
+              repVerified = true;
+              repOfflineTrusted = false;
+              startOrderWatch();
+              startHistorySync();
+              if (repRememberDevice) setRepMode(true);
+              updateRepUI();
+              try { installCatalogHooks(); } catch (_) {}
+              try { attemptPendingPublish(); } catch (_) {}
+              return true;
+            } catch (refreshError) {
+              if (refreshError.repCode !== 'network') {
+                clearStoredSession();
+              } /* network: keep offline-trusted rep mode */
+              updateRepUI();
+              return false;
+            }
+          }
+          if (refreshed.error === 'network') {
+            /* Transient/offline: keep stored session + offline
+               rep mode; refresh retries when net returns. */
+            updateRepUI();
+            return false;
+          }
+          clearStoredSession();
+          updateRepUI();
+          return false;
+        }
+        if (error.repCode === 'not-admin') clearStoredSession();
+        /* Network failure (offline reopen): keep the stored
+           session and offline-trusted rep mode; verification
+           reruns on 'online'. Cloud writes stay token-gated. */
+        updateRepUI();
+        return false;
+      }
+    }
+
+    async function repLogout() {
+      const token = repSession && repSession.access_token;
+      clearStoredSession();
+      updateRepUI();
+      closeRepPanel();
+      if (token) {
+        try {
+          await fetch(SB_URL + '/auth/v1/logout', {
+            method: 'POST',
+            headers: {
+              apikey: SB_KEY,
+              Authorization: 'Bearer ' + token
+            }
+          });
+        } catch (_) {}
+      }
+      return true;
+    }
+
+    function goToRepEditor() {
+      window.location.href =
+        new URL('admin.html', window.location.href).href;
+    }
+
+    function repStatus(message, isError) {
+      const el = document.getElementById('synergyRepStatus');
+      if (!el) return;
+      el.textContent = message || '';
+      el.style.color = isError ? '#fca5a5' : '#a7f3d0';
+    }
+    function repToast(message) {
+      try {
+        if (typeof showToast === 'function') showToast(message);
+      } catch (_) {}
+    }
+
+    /* ================= auto-publish rep edits =================
+       Owner asked to skip the publish tap: edits made with the
+       page's own rep tools publish themselves. Every catalog
+       mutation in the page (hide/show, bulk hide, add/edit/delete,
+       reorder, quick box price, quick offer badge, image change,
+       backup import) ends in saveProductsList() with no argument,
+       while system syncs (initial load, reset-to-default) pass
+       true — verified against the page source. So we wrap that
+       one function and, after a 2.5s debounce, publish through
+       the same publishCatalogFromPage() path as the manual button
+       (confirm skipped). Guards:
+       - only when admin-verified AND rep mode is active;
+       - catalog snapshot hash excludes order/cart fields
+         (orderedQty, flavorQuantities, selectedFlavor), so cart
+         or flavor taps never publish;
+       - empty/unready catalog never publishes;
+       - a pending flag in localStorage survives offline periods,
+         tab closes and logout; it retries on 'online', on load
+         (session restore) and on login, but only once the loaded
+         catalog hash matches the pending snapshot, so a stale
+         cloud-cache catalog can never overwrite the cloud and
+         clear the flag by mistake. */
+    function catalogSnapshot() {
+      try {
+        if (typeof currentProducts === 'undefined' ||
+            !Array.isArray(currentProducts) ||
+            !currentProducts.length) return null;
+        const text = JSON.stringify(currentProducts, (key, value) =>
+          (key === 'orderedQty' || key === 'flavorQuantities' ||
+           key === 'selectedFlavor') ? undefined : value);
+        let hash = 5381;
+        for (let i = 0; i < text.length; i++) {
+          hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+        }
+        return { text, hash: hash.toString(36) + ':' + text.length };
+      } catch (_) { return null; }
+    }
+    function readPublishPending() {
+      try {
+        const parsed = JSON.parse(
+          window.localStorage.getItem(PUBLISH_PENDING_KEY) || 'null');
+        return (parsed && parsed.hash) ? parsed : null;
+      } catch (_) { return null; }
+    }
+    function writePublishPending(hash) {
+      try {
+        window.localStorage.setItem(PUBLISH_PENDING_KEY,
+          JSON.stringify({ hash, at: Date.now() }));
+      } catch (_) {}
+    }
+    function clearPublishPending() {
+      try {
+        window.localStorage.removeItem(PUBLISH_PENDING_KEY);
+      } catch (_) {}
+    }
+    function scheduleAutoPublish() {
+      if (!repLoggedIn() || !repModeActive) return false;
+      const snap = catalogSnapshot();
+      if (!snap) return false;
+      if (baselineCatalogText !== null &&
+          snap.text === baselineCatalogText) {
+        const pending = readPublishPending();
+        if (pending && pending.hash === snap.hash) {
+          clearPublishPending();
+        }
+        return false;
+      }
+      writePublishPending(snap.hash);
+      repStatus('⏳ تعديلات بانتظار النشر…');
+      if (autoPublishTimer) clearTimeout(autoPublishTimer);
+      autoPublishTimer = setTimeout(() => {
+        autoPublishTimer = null;
+        runAutoPublish(false);
+      }, 2500);
+      return true;
+    }
+    async function runAutoPublish(fromPendingRetry) {
+      if (autoPublishInFlight) {
+        autoPublishQueued = true;
+        return false;
+      }
+      if (!repVerified) {
+        /* Offline-trusted edit: keep it pending, publish after
+           verification when the net returns. */
+        const snap0 = catalogSnapshot();
+        if (snap0) writePublishPending(snap0.hash);
+        repStatus('📴 ما في نت — التعديلات محفوظة وبتننشر بس يرجع النت.');
+        return false;
+      }
+      /* Fresh edits require rep mode; retrying an already-pending
+         snapshot (made in rep mode earlier) may run in customer
+         view after reconnect/restore, as the owner asked for
+         sync-on-reconnect. */
+      if (!repModeActive && !fromPendingRetry) return false;
+      const snap = catalogSnapshot();
+      if (!snap) return false;
+      if (baselineCatalogText !== null &&
+          snap.text === baselineCatalogText) {
+        const pending = readPublishPending();
+        if (pending && pending.hash === snap.hash) {
+          clearPublishPending();
+        }
+        return false;
+      }
+      if (typeof navigator !== 'undefined' &&
+          navigator.onLine === false) {
+        writePublishPending(snap.hash);
+        repStatus('📴 ما في نت — التعديلات محفوظة وبتننشر بس يرجع النت.');
+        repToast('📴 تعديلات بانتظار النشر — بتننشر بس يرجع النت');
+        return false;
+      }
+      autoPublishInFlight = true;
+      writePublishPending(snap.hash);
+      repStatus('⏳ جاري النشر…');
+      repToast('⏳ جاري نشر التعديلات…');
+      let ok = false;
+      try {
+        ok = await publishCatalogFromPage(
+          message => repStatus(message), { skipConfirm: true });
+      } catch (_) { ok = false; }
+      autoPublishInFlight = false;
+      if (ok) {
+        baselineCatalogText = snap.text;
+        const now = catalogSnapshot();
+        if (now && now.text === baselineCatalogText) {
+          clearPublishPending();
+          repStatus('✅ اننشرت التعديلات');
+          repToast('✅ اننشرت التعديلات');
+        } else {
+          /* Another edit landed while publishing: publish again. */
+          scheduleAutoPublish();
+        }
+      } else {
+        writePublishPending(snap.hash);
+        repStatus('⚠️ ما اننشرت التعديلات — بتنعاد المحاولة بس ' +
+          'يرجع النت، أو كبس «نشر التعديلات» يدوياً.', true);
+        repToast('⚠️ ما اننشرت، كبس نشر التعديلات');
+      }
+      if (autoPublishQueued) {
+        autoPublishQueued = false;
+        scheduleAutoPublish();
+      }
+      return ok;
+    }
+    /* Publish a pending snapshot from an earlier session/offline
+       period. The page may still be loading the locally-edited
+       catalog from IndexedDB, so poll briefly until the loaded
+       catalog hash matches the pending one; never publish a
+       mismatched (possibly stale) catalog in its place. */
+    function attemptPendingPublish() {
+      if (!repVerified || pendingRetryActive) return false;
+      const pending = readPublishPending();
+      if (!pending) return false;
+      pendingRetryActive = true;
+      let tries = 0;
+      const check = () => {
+        if (!repVerified || !readPublishPending()) {
+          pendingRetryActive = false;
+          return;
+        }
+        const snap = catalogSnapshot();
+        if (snap && snap.hash === pending.hash) {
+          pendingRetryActive = false;
+          runAutoPublish(true);
+          return;
+        }
+        tries++;
+        if (tries > 24) {
+          pendingRetryActive = false;
+          repStatus('⚠️ عندك تعديلات ما اننشرت بعد — افتح وضع ' +
+            'المندوب وكبس «نشر التعديلات».', true);
+          repToast('⚠️ عندك تعديلات ما اننشرت بعد');
+          return;
+        }
+        setTimeout(check, 500);
+      };
+      check();
+      return true;
+    }
+    function onCatalogSaved(isSystemSync) {
+      if (isSystemSync) return;
+      scheduleAutoPublish();
+    }
+    function installCatalogHooks() {
+      if (!catalogHookInstalled) {
+        try {
+          const original = (typeof saveProductsList === 'function')
+            ? saveProductsList : null;
+          if (original && original.__synergyAutoPublishHook) {
+            catalogHookInstalled = true;
+          } else if (original) {
+            const wrapper = function (...args) {
+              const result = original.apply(this, args);
+              try { onCatalogSaved(args[0]); } catch (_) {}
+              return result;
+            };
+            wrapper.__synergyAutoPublishHook = true;
+            saveProductsList = wrapper;
+            catalogHookInstalled = true;
+          }
+        } catch (_) { /* page without the function: manual publish */ }
+      }
+      /* Company order lives only in localStorage in the page, so a
+         manual publish never conveyed it to customers either.
+         Translate it into product sortOrder (preserving the order
+         inside each company), then let the save hook auto-publish. */
+      if (!companyOrderHookInstalled) {
+        try {
+          const original = (typeof applyCustomCompanyOrder === 'function')
+            ? applyCustomCompanyOrder : null;
+          if (original && original.__synergyAutoPublishHook) {
+            companyOrderHookInstalled = true;
+          } else if (original) {
+            const wrapper = function (...args) {
+              const result = original.apply(this, args);
+              try {
+                if (repVerified && repModeActive &&
+                    typeof currentProducts !== 'undefined' &&
+                    Array.isArray(currentProducts)) {
+                  const order = JSON.parse(window.localStorage
+                    .getItem('synergy_custom_company_order_v1') || '[]');
+                  if (Array.isArray(order) && order.length) {
+                    const rank = brand => {
+                      const i = order.indexOf(brand || 'عام');
+                      return i === -1 ? 999 : i;
+                    };
+                    const pos = new Map(
+                      currentProducts.map((p, i) => [p, i]));
+                    const key = p => (typeof p.sortOrder === 'number'
+                      ? p.sortOrder : 1e6 + pos.get(p));
+                    [...currentProducts]
+                      .sort((a, b) =>
+                        (rank(a.brand || a.category) -
+                         rank(b.brand || b.category)) ||
+                        (key(a) - key(b)))
+                      .forEach((p, i) => { p.sortOrder = i; });
+                    if (typeof saveProductsList === 'function') {
+                      saveProductsList();
+                    }
+                  }
+                }
+              } catch (_) {}
+              return result;
+            };
+            wrapper.__synergyAutoPublishHook = true;
+            applyCustomCompanyOrder = wrapper;
+            companyOrderHookInstalled = true;
+          }
+        } catch (_) {}
+      }
+      return catalogHookInstalled;
+    }
+
+    /* ================= offline copy from rep panel =================
+       Same generator as admin.html, reusing its exact template:
+       the template (~63KB) is fetched from admin.html on demand
+       instead of being duplicated into this file, which every
+       customer downloads. Products/images come from the page's
+       currentProducts; only the public publishable key is embedded
+       (for order sync after the owner logs in inside the file). */
+    function offlineBlobToDataUrl(blob) {
+      if (typeof FileReader !== 'undefined') {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () =>
+            reject(new Error('تعذر قراءة الصورة'));
+          reader.readAsDataURL(blob);
+        });
+      }
+      return blob.arrayBuffer().then(buffer => {
+        const bytes = new Uint8Array(buffer);
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 8192) {
+          binary += String.fromCharCode.apply(
+            null, bytes.subarray(i, i + 8192));
+        }
+        return 'data:' + (blob.type || 'application/octet-stream') +
+          ';base64,' + btoa(binary);
+      });
+    }
+    function offlineCompressImage(src) {
+      return new Promise(resolve => {
+        let canvas;
+        try {
+          if (typeof Image === 'undefined') { resolve(null); return; }
+          canvas = document.createElement('canvas');
+          if (!canvas.getContext || !canvas.getContext('2d')) {
+            resolve(null); return;
+          }
+        } catch (_) { resolve(null); return; }
+        const img = new Image();
+        const timer = setTimeout(() => resolve(null), 8000);
+        img.onload = () => {
+          clearTimeout(timer);
+          try {
+            const maxDim = 480;
+            const scale = Math.min(1, maxDim /
+              Math.max(img.naturalWidth, img.naturalHeight));
+            canvas.width = Math.max(
+              1, Math.round(img.naturalWidth * scale));
+            canvas.height = Math.max(
+              1, Math.round(img.naturalHeight * scale));
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            let out = canvas.toDataURL('image/webp', 0.75);
+            if (!out.startsWith('data:image/webp')) {
+              out = canvas.toDataURL('image/jpeg', 0.75);
+            }
+            resolve(out && out.startsWith('data:image/') ? out : null);
+          } catch (_) { resolve(null); }
+        };
+        img.onerror = () => { clearTimeout(timer); resolve(null); };
+        img.src = src;
+      });
+    }
+    async function offlineEmbedImage(ref) {
+      if (!ref || typeof ref !== 'string') return '';
+      if (ref.startsWith('data:')) {
+        if (ref.length <= 60000) return ref;
+        return (await offlineCompressImage(ref)) || ref;
+      }
+      const url = new URL(ref, window.location.href).href;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      let objectUrl = null;
+      try {
+        if (typeof URL.createObjectURL === 'function') {
+          objectUrl = URL.createObjectURL(blob);
+          const compressed = await offlineCompressImage(objectUrl);
+          if (compressed) return compressed;
+        }
+      } catch (_) { /* fall through to original */ }
+      finally {
+        if (objectUrl && URL.revokeObjectURL) {
+          URL.revokeObjectURL(objectUrl);
+        }
+      }
+      return offlineBlobToDataUrl(blob);
+    }
+    const offlineBoxQty = p => {
+      if (Number(p.customBoxQty) > 0) return Number(p.customBoxQty);
+      const m = String(p.pack || '')
+        .match(/(?:العلبة|الرزمة|الكيس|الطرد)\s*:\s*(\d+)/);
+      if (m) return parseInt(m[1], 10);
+      if (Number(p.piecesBox) > 0) return Number(p.piecesBox);
+      return Number(p.minSaleQty) > 1 ? Number(p.minSaleQty) : 1;
+    };
+    const offlineBoxPrice = p => {
+      if (Number(p.customBoxPriceUSD) > 0) {
+        return Number(p.customBoxPriceUSD);
+      }
+      if (Number(p.priceBox) > 0) return Number(p.priceBox);
+      return offlineBoxQty(p) * (Number(p.unitPriceUSD) || 0);
+    };
+    async function generateOfflineCopy() {
+      if (!repVerified) {
+        repStatus('سجّل دخول المندوب أولاً.', true);
+        return false;
+      }
+      if (generatingOffline) return false;
+      if (typeof currentProducts === 'undefined' ||
+          !Array.isArray(currentProducts)) {
+        repStatus('بيانات الكتالوج غير جاهزة.', true);
+        return false;
+      }
+      const visible = currentProducts.filter(p => p && !p.isHidden);
+      if (!visible.length) {
+        repStatus('ما في مواد ظاهرة لعمل نسخة أوفلاين منها.', true);
+        return false;
+      }
+      generatingOffline = true;
+      const btn = document.getElementById('synergyRepOffline');
+      const originalLabel = btn ? btn.textContent : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ جارٍ تجهيز النسخة الأوفلاين...';
+      }
+      try {
+        repStatus('⏳ جارٍ تجهيز النسخة الأوفلاين...');
+        const adminUrl = new URL('admin.html',
+          window.location.href).href;
+        const adminRes = await fetch(adminUrl);
+        if (!adminRes.ok) {
+          throw new Error('تعذر جلب قالب النسخة الأوفلاين (HTTP ' +
+            adminRes.status + ')');
+        }
+        const adminHtml = await adminRes.text();
+        const match = adminHtml.match(
+          /<script type="text\/plain" id="offlineTemplate">([\s\S]*?)<\/script>/);
+        const template = match ? match[1] : '';
+        if (!template || !template.includes('__OFFLINE_DATA_JSON__')) {
+          throw new Error('قالب النسخة الأوفلاين غير موجود.');
+        }
+        const refs = new Set();
+        visible.forEach(p => {
+          if (p.image) refs.add(p.image);
+          if (p.flavorImages) {
+            Object.values(p.flavorImages)
+              .forEach(v => { if (v) refs.add(v); });
+          }
+        });
+        const refList = [...refs];
+        const embedded = new Map();
+        let done = 0, failures = 0, cursor = 0;
+        const worker = async () => {
+          while (cursor < refList.length) {
+            const ref = refList[cursor++];
+            try { embedded.set(ref, await offlineEmbedImage(ref)); }
+            catch (_) { embedded.set(ref, ''); failures++; }
+            done++;
+            if (done % 5 === 0 || done === refList.length) {
+              repStatus('جارٍ تجهيز الصور ' + done + '/' +
+                refList.length + ' ...');
+            }
+          }
+        };
+        await Promise.all(Array.from(
+          { length: Math.min(4, refList.length || 1) }, worker));
+        const offlineProducts = visible.map(p => {
+          const flavorImages = {};
+          if (p.flavorImages) {
+            Object.entries(p.flavorImages).forEach(([flavor, ref]) => {
+              if (ref && embedded.get(ref)) {
+                flavorImages[flavor] = embedded.get(ref);
+              }
+            });
+          }
+          return {
+            id: String(p.id),
+            name: p.name || '',
+            brand: p.brand || p.category || 'عام',
+            code: p.code || '',
+            pack: p.pack || '',
+            unitPriceUSD: Number(p.unitPriceUSD) || 0,
+            boxPriceUSD: offlineBoxPrice(p),
+            boxQty: offlineBoxQty(p),
+            minSaleQty: Number(p.minSaleQty) || 1,
+            flavors: Array.isArray(p.flavors) ? p.flavors : [],
+            flavorImages,
+            offerBadge: p.offerBadge || '',
+            offerStyle: p.offerStyle || 'fire',
+            orderUnitMode: p.orderUnitMode || 'piece',
+            image: p.image ? (embedded.get(p.image) || '') : ''
+          };
+        });
+        let rate = 15900;
+        try {
+          if (typeof exchangeRate !== 'undefined' &&
+              Number(exchangeRate) > 0) rate = Number(exchangeRate);
+        } catch (_) {}
+        const data = {
+          products: offlineProducts,
+          generatedAt: new Date().toISOString(),
+          publishedAt: '',
+          defaultRate: rate,
+          sync: { url: SB_URL, key: SB_KEY }
+        };
+        const json = JSON.stringify(data)
+          .replace(/</g, '\\u003c').replace(/>/g, '\\u003e')
+          .replace(/&/g, '\\u0026')
+          .replace(/\u2028/g, '\\u2028')
+          .replace(/\u2029/g, '\\u2029');
+        const html = template
+          .replace('__OFFLINE_DATA_JSON__', () => json)
+          .split('<\\/script>').join('</' + 'script>');
+        const blob = new Blob([html],
+          { type: 'text/html;charset=utf-8' });
+        const stamp = new Date().toISOString().slice(0, 10);
+        const filename = 'synergy-catalog-offline-' + stamp + '.html';
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        if (a.remove) a.remove();
+        setTimeout(() => {
+          if (URL.revokeObjectURL) URL.revokeObjectURL(url);
+        }, 4000);
+        const sizeMB = (blob.size / 1048576).toFixed(2);
+        repStatus('⬇️ نزلت النسخة الأوفلاين ✓ ' +
+          offlineProducts.length + ' مادة، حجم الملف ' + sizeMB +
+          ' ميغابايت.' + (failures
+            ? ' ⚠️ ' + failures + ' صورة ما قدرت تنزل وانتركت فاضية.'
+            : '') + ' افتح الملف وبيشتغل بدون نت، وسجّل دخولك ' +
+          'فيه مرة وحدة ليتزامن سجل الطلبات بس يرجع النت.');
+        repToast('⬇️ نزلت النسخة الأوفلاين');
+        return true;
+      } catch (error) {
+        repStatus('تعذر إنشاء النسخة الأوفلاين: ' +
+          (error.message || 'خطأ غير معروف') +
+          ' — جرّب من محرر الإدارة.', true);
+        return false;
+      } finally {
+        generatingOffline = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = originalLabel;
+        }
+      }
+    }
+    function updateRepUI() {
+      if (repButton) {
+        repButton.textContent = repLoggedIn()
+          ? '🧑‍💼 وضع المندوب' : '🔐 دخول المندوب';
+        repButton.title = repLoggedIn()
+          ? 'أنت مسجل كمندوب — افتح وضع المندوب'
+          : 'دخول المندوب / الإدارة';
+      }
+      const loginView = document.getElementById('synergyRepLoginView');
+      const sessionView =
+        document.getElementById('synergyRepSessionView');
+      if (loginView) loginView.style.display =
+        repLoggedIn() ? 'none' : 'block';
+      if (sessionView) sessionView.style.display =
+        repLoggedIn() ? 'block' : 'none';
+      const who = document.getElementById('synergyRepWho');
+      if (who && repLoggedIn() && repSession && repSession.user) {
+        who.textContent = 'مسجل كمندوب' +
+          (repSession.user.email ? ': ' + repSession.user.email : '') +
+          (repModeActive ? ' — وضع المندوب مفعّل' :
+            ' — عم تعرض وضع الزبون') +
+          (repOfflineTrusted && !repVerified
+            ? ' (أوفلاين — الجلسة محفوظة)' : '');
+      }
+      const toggle = document.getElementById('synergyRepToggle');
+      if (toggle) {
+        toggle.textContent = repModeActive
+          ? '👁️ عرض وضع الزبون' : '🧑‍💼 تفعيل وضع المندوب';
+      }
+    }
+    function openRepPanel() {
+      if (!repOverlay) return;
+      updateRepUI();
+      if (ordersListOpen && repVerified) {
+        refreshRepOrders();
+        startOrdersAutoRefresh();
+      }
+      if (repVerified && typeof syncHistory === 'function') {
+        try { syncHistory('panel-open'); } catch (_) {}
+      }
+      repStatus('');
+      repOverlay.classList.add('active');
+      if (!repLoggedIn()) {
+        const email = document.getElementById('synergyRepEmail');
+        if (email) setTimeout(() => email.focus(), 50);
+      }
+    }
+    function closeRepPanel() {
+      if (repOverlay) repOverlay.classList.remove('active');
+      stopOrdersAutoRefresh();
+    }
+    /* ================= order record live sync =================
+       Owner: "السجل ما عم يزامن بسرعة". Diagnosis: the customer
+       insert already fires immediately on the send tap (write-ahead
+       queue + keepalive fetch, no debounce), so arrival in the DB
+       is as fast as the customer's connection. The perceived delay
+       was on the rep side: this list fetched once when opened and
+       never updated, with no new-order signal. Fix:
+       - list auto-refreshes every 2s while open (and on return
+         to the tab / back online), with «آخر تحديث HH:MM:SS» and
+         a manual 🔄 تحديث button;
+       - a light 2s poll (id/created_at/customer_name/source,
+         limit 5) while a verified admin session exists toasts
+         «🔔 طلب جديد» when a new order id appears, and refreshes
+         the open list immediately. Stops on logout; first poll
+         only seeds known ids (no toast for old orders).
+       Polling stays as fallback (2s, relaxed to 15s while the
+       realtime socket below is joined — owner asked for true
+       instant updates 2026-12-13). Site must be open for the
+       toast — there is no push channel. */
+    const ORDERS_LIST_REFRESH_MS = 2000;
+    const ORDERS_WATCH_MS = 2000;
+    /* Every sync fetch gets a hard timeout: on a slow mobile
+       network a hanging fetch used to block the in-flight guard
+       forever, freezing the status on «⏳ عم يزامن» and stopping
+       all later ticks (2026-12-13). Abort + race fallback. */
+    function syncFetch(url, options, timeoutMs) {
+      options = options || {};
+      const ms = timeoutMs || 8000;
+      let controller = null;
+      try {
+        if (typeof AbortController !== 'undefined') {
+          controller = new AbortController();
+          options = Object.assign({}, options,
+            { signal: controller.signal });
+        }
+      } catch (_) { controller = null; }
+      let timer = null;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          try { if (controller) controller.abort(); } catch (_) {}
+          reject(new Error('انتهت مهلة الاتصال'));
+        }, ms);
+      });
+      return Promise.race([fetch(url, options), timeout])
+        .finally(() => { if (timer) clearTimeout(timer); });
+    }
+    function ordersAuthHeaders() {
+      return {
+        apikey: SB_KEY,
+        Authorization: 'Bearer ' +
+          ((repSession && repSession.access_token) || '')
+      };
+    }
+    async function fetchRepOrders(select, limit) {
+      const response = await repAuthFetch(SB_URL +
+        '/rest/v1/orders?select=' + select +
+        '&deleted=eq.false&order=created_at.desc&limit=' + limit, {}, 8000);
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const rows = await response.json();
+      return Array.isArray(rows) ? rows : [];
+    }
+    function ordersTimeLabel(date) {
+      try {
+        return date.toLocaleTimeString('ar', { hour12: false });
+      } catch (_) {
+        return date.toTimeString().slice(0, 8);
+      }
+    }
+    function renderRepOrders(list, rows, errorMessage) {
+      list.innerHTML = '';
+      const head = document.createElement('div');
+      head.style.cssText = 'display:flex;align-items:center;' +
+        'justify-content:space-between;gap:8px;margin:2px 0 6px';
+      const stamp = document.createElement('span');
+      stamp.id = 'synergyRepOrdersStamp';
+      stamp.style.cssText = 'font-size:0.78rem;color:#94a3b8;' +
+        'font-weight:700';
+      stamp.textContent = errorMessage
+        ? '⚠️ تعذر التحديث: ' + errorMessage
+        : 'آخر تحديث ' + ordersTimeLabel(new Date());
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.id = 'synergyRepOrdersRefresh';
+      refreshBtn.textContent = '🔄 تحديث';
+      refreshBtn.style.cssText = 'border:1.5px solid #334155;' +
+        'background:transparent;color:#e2e8f0;border-radius:9px;' +
+        'padding:5px 12px;font:inherit;font-size:0.8rem;' +
+        'font-weight:800;cursor:pointer';
+      refreshBtn.addEventListener('click', () => {
+        refreshRepOrders();
+      });
+      head.appendChild(stamp);
+      head.appendChild(refreshBtn);
+      list.appendChild(head);
+      if (!rows || !rows.length) {
+        const empty = document.createElement('div');
+        empty.textContent = 'ما في طلبات بالسجل بعد. طلبات ' +
+          'الزباين من الموقع بتظهر هون بس يكبسوا إرسال.';
+        list.appendChild(empty);
+        return;
+      }
+      rows.forEach(order => {
+        const lines = Array.isArray(order.lines) ? order.lines : [];
+        const pieces = lines.reduce((sum, line) =>
+          sum + (Number(line.qty) || 0), 0);
+        const row = document.createElement('div');
+        row.style.cssText = 'padding:8px 10px;margin:6px 0;' +
+          'background:#0b1120;border:1px solid #334155;' +
+          'border-radius:10px;font-size:0.82rem;line-height:1.7';
+        const when = (() => {
+          try {
+            return new Date(order.created_at)
+              .toLocaleString('ar');
+          } catch (_) { return order.created_at || ''; }
+        })();
+        const histMeta = lines[0] && lines[0]._synergyLocal;
+        row.textContent =
+          (histMeta && histMeta.origin === 'rep-history'
+            ? '📜 السجل'
+            : order.source === 'storefront' ? '🌐 الموقع' :
+              '📴 أوفلاين') + ' · ' +
+          (order.customer_name || 'زبون بدون اسم') + ' · ' +
+          when + ' · ' + lines.length + ' صنف · ' +
+          pieces + ' قطعة · $' +
+          Number(order.total_usd || 0).toFixed(2) + ' · ' +
+          Number(order.total_syp || 0).toLocaleString('en-US') +
+          ' ل.س';
+        list.appendChild(row);
+      });
+    }
+    async function fetchRepOrderRowsByIds(ids) {
+      if (!ids.length) return [];
+      const quoted = ids.map(id =>
+        '"' + String(id).replace(/"/g, '') + '"').join(',');
+      const response = await repAuthFetch(SB_URL +
+        '/rest/v1/orders?select=*&id=in.(' +
+        encodeURIComponent(quoted) + ')', {}, 20000);
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const rows = await response.json();
+      return Array.isArray(rows) ? rows : [];
+    }
+    async function refreshRepOrders() {
+      const list = document.getElementById('synergyRepOrdersList');
+      if (!list || !ordersListOpen) return false;
+      if (!repVerified || !repSession || !repSession.access_token) {
+        list.textContent = 'سجّل دخول المندوب أولاً.';
+        return false;
+      }
+      if (ordersFetchInFlight) return false;
+      ordersFetchInFlight = true;
+      try {
+        /* Incremental: tiny id/updated_at probe first; full rows
+           (with lines jsonb) only for new/changed ids, and no
+           DOM re-render at all when nothing changed. */
+        const probe = await fetchRepOrders('id,updated_at', 50);
+        const signature = probe.map(row =>
+          row.id + '@' + (row.updated_at || '')).join('|');
+        if (signature === repOrdersSignature &&
+            document.getElementById('synergyRepOrdersStamp')) {
+          const stamp =
+            document.getElementById('synergyRepOrdersStamp');
+          const label = 'آخر تحديث ' +
+            ordersTimeLabel(new Date());
+          if (stamp.textContent !== label) {
+            stamp.textContent = label;
+          }
+          return true;
+        }
+        const needIds = probe.filter(row => {
+          const cached = repOrdersCache[String(row.id)];
+          return !cached || cached.u !== (row.updated_at || '');
+        }).map(row => String(row.id));
+        const fetched = await fetchRepOrderRowsByIds(needIds);
+        fetched.forEach(row => {
+          repOrdersCache[String(row.id)] =
+            { u: row.updated_at || '', row };
+        });
+        const nextCache = {};
+        const rows = [];
+        probe.forEach(entry => {
+          const cached = repOrdersCache[String(entry.id)];
+          if (cached) {
+            nextCache[String(entry.id)] = cached;
+            rows.push(cached.row);
+          }
+        });
+        repOrdersCache = nextCache;
+        repOrdersSignature = signature;
+        if (knownOrderIds) {
+          rows.forEach(row => knownOrderIds.add(String(row.id)));
+        }
+        renderRepOrders(list, rows, '');
+        return true;
+      } catch (error) {
+        /* Keep whatever is already shown; only the stamp reports
+           the failure so a flaky connection doesn't blank the
+           record the owner is reading. */
+        const stamp =
+          document.getElementById('synergyRepOrdersStamp');
+        if (repSessionExpired) {
+          const message =
+            'انتهت الجلسة، سجّل دخول المندوب من جديد';
+          if (stamp) stamp.textContent = '⚠️ ' + message;
+          else list.textContent = message;
+        } else if (stamp) {
+          stamp.textContent = '⚠️ تعذر التحديث: ' + error.message;
+        } else {
+          renderRepOrders(list, [], error.message);
+        }
+        return false;
+      } finally {
+        ordersFetchInFlight = false;
+      }
+    }
+    function startOrdersAutoRefresh() {
+      stopOrdersAutoRefresh();
+      if (!ordersListOpen || !repVerified) return;
+      ordersRefreshTimer = setInterval(() => {
+        if (document.hidden) return;
+        /* Auth backoff: a dead/refreshing token must not be
+           retried every 2s tick. Manual 🔄 still works. */
+        if (Date.now() < repAuthRetryAfter) return;
+        if (Date.now() - lastOrdersListRefreshAt <
+            rtPollIntervalMs() - 250) return;
+        lastOrdersListRefreshAt = Date.now();
+        refreshRepOrders();
+      }, ORDERS_LIST_REFRESH_MS);
+    }
+    function stopOrdersAutoRefresh() {
+      if (ordersRefreshTimer) {
+        clearInterval(ordersRefreshTimer);
+        ordersRefreshTimer = null;
+      }
+    }
+    async function pollNewOrders() {
+      if (!repVerified || !repSession ||
+          !repSession.access_token || document.hidden ||
+          ordersPollInFlight) return false;
+      if (Date.now() < repAuthRetryAfter) return false;
+      if (Date.now() - lastOrdersWatchPollAt <
+          rtPollIntervalMs() - 250) return false;
+      lastOrdersWatchPollAt = Date.now();
+      ordersPollInFlight = true;
+      try { return await pollNewOrdersInner(); }
+      finally { ordersPollInFlight = false; }
+    }
+    async function pollNewOrdersInner() {
+      let rows;
+      try {
+        rows = await fetchRepOrders(
+          'id,created_at,customer_name,source', 5);
+      } catch (_) { return false; }
+      const ids = rows.map(row => String(row.id));
+      if (!knownOrderIds) {
+        knownOrderIds = new Set(ids);
+        return true;
+      }
+      const fresh = rows.filter(row =>
+        !knownOrderIds.has(String(row.id)));
+      ids.forEach(id => knownOrderIds.add(id));
+      if (fresh.length) {
+        const newest = fresh[0];
+        repToast('🔔 طلب جديد ' +
+          (newest.source === 'storefront' ? 'من الموقع' :
+            'أوفلاين') + ': ' +
+          (newest.customer_name || 'زبون بدون اسم') +
+          (fresh.length > 1
+            ? ' (+' + (fresh.length - 1) + ' طلبات تانية)' : ''));
+        if (ordersListOpen) refreshRepOrders();
+      }
+      return true;
+    }
+    function startOrderWatch() {
+      stopOrderWatch();
+      if (!repVerified) return;
+      pollNewOrders();
+      ordersWatchTimer = setInterval(pollNewOrders, ORDERS_WATCH_MS);
+    }
+    function stopOrderWatch() {
+      if (ordersWatchTimer) {
+        clearInterval(ordersWatchTimer);
+        ordersWatchTimer = null;
+      }
+      knownOrderIds = null;
+    }
+    try {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden || !repVerified) return;
+        pollNewOrders();
+        if (ordersListOpen) refreshRepOrders();
+      });
+      window.addEventListener('online', () => {
+        if (!repVerified) return;
+        pollNewOrders();
+        if (ordersListOpen) refreshRepOrders();
+      });
+    } catch (_) {}
+    async function toggleRepOrders() {
+      const list = document.getElementById('synergyRepOrdersList');
+      if (!list) return;
+      if (ordersListOpen) {
+        ordersListOpen = false;
+        list.style.display = 'none';
+        stopOrdersAutoRefresh();
+        return;
+      }
+      ordersListOpen = true;
+      list.style.display = 'block';
+      if (!repVerified || !repSession || !repSession.access_token) {
+        list.textContent = 'سجّل دخول المندوب أولاً.';
+        return;
+      }
+      list.textContent = '⏳ جارٍ تحميل سجل الطلبات…';
+      await refreshRepOrders();
+      startOrdersAutoRefresh();
+    }
+
+    /* ================= full order-history sync =================
+       Owner: "بدي سجل كلو يتزامن" — the WHOLE record, not just
+       storefront orders. The page's own history (ordersHistoryList,
+       localStorage synergy_orders_history_log_v1 + IndexedDB mirror;
+       0 current + 225 completed on his phone) was per-device only,
+       while synced orders lived in Supabase public.orders and only
+       showed in the rep-panel 📚 list. Now, for a verified admin:
+       - every local order (current + completed) pushes to
+         public.orders by id (upsert, chunked 50, idempotent);
+       - remote rows (storefront 🌐 / offline 📴 / other devices'
+         history) merge INTO the local record, deduped by id;
+       - deletions propagate both ways via the deleted tombstone;
+       - edits/completion/rename sync, last-write-wins on
+         updated_at vs the local _syncUpdatedAt stamp;
+       - auto-sync on login/session-restore, history-modal open,
+         local mutation (saveOrderHistoryToStorage hook, debounced),
+         back-online, and a 60s light check while verified.
+       Mapping (orders table: source check allows only
+       'storefront'/'offline', lines jsonb 1..500 items <=64KB, no
+       payload column): local-history orders use source='offline'
+       with the full order-level payload (isCompleted, completedAt,
+       totals, createdAt string, ...) in lines[0]._synergyLocal —
+       extra line fields are ignored by admin/rep renderers, piece
+       counts and line counts stay correct. Items keep every field
+       plus qty=orderedQty. Remote rows without that meta are
+       synthesized into local orders marked _syncSource.
+       Safety: merge-only (pull failure never wipes local), local
+       history backed up once before first merge, customers who
+       never log in trigger and see nothing. */
+    /* === history sync start === */
+    const HIST_STORAGE_KEY = 'synergy_orders_history_log_v1';
+    const HIST_STATE_KEY = 'synergy_history_sync_state_v1';
+    const HIST_TOMB_KEY = 'synergy_history_tombstones_v1';
+    const HIST_BACKUP_KEY =
+      'synergy_orders_history_backup_before_sync_v1';
+    const HIST_SYNC_DEBOUNCE_MS = 300;
+    const HIST_LIGHT_CHECK_MS = 2000;
+    let histHookInstalled = false;
+    let histModalHookInstalled = false;
+    let histSnapshot = null;
+    let histSuppressHook = false;
+    let histSyncInFlight = false;
+    let histSyncQueued = false;
+    let histSyncTimer = null;
+    let histLightTimer = null;
+    let histLightInFlight = false;
+    let histStatusText = '';
+    let histLastError = null;
+    let histLastSuccessAt = 0;
+    let histFailStreak = 0;
+    let histNextRetryAt = 0;
+    function histNoteFailure(error) {
+      histFailStreak++;
+      histLastError = {
+        message: (error && error.message) || String(error || ''),
+        at: Date.now()
+      };
+      const backoff = Math.min(30000,
+        2000 * Math.pow(2, histFailStreak - 1));
+      histNextRetryAt = Date.now() + backoff;
+      if (repSessionExpired) {
+        /* Terminal auth state wins over the generic retry
+           status (the 401 that expired the session also lands
+           here via syncHistory's catch). */
+        histSetStatus(
+          'انتهت الجلسة، سجّل دخول المندوب من جديد');
+        return;
+      }
+      let pendingNote = '';
+      try {
+        const pending = histPendingCount();
+        if (pending) {
+          pendingNote = ' — ' + pending + ' بانتظار المزامنة';
+        }
+      } catch (_) {}
+      histSetStatus('⚠️ تعذّرت مزامنة السجل' +
+        (histLastError.message
+          ? ' (' + histLastError.message + ')' : '') +
+        pendingNote +
+        ' — الطلبات محفوظة على الجهاز، عم يعيد المحاولة');
+    }
+    function histNoteSuccess() {
+      histFailStreak = 0;
+      histNextRetryAt = 0;
+      histLastSuccessAt = Date.now();
+    }
+    function histShowDiagnostic() {
+      const fmt = ms => ms
+        ? ordersTimeLabel(new Date(ms)) : '—';
+      const msg = 'آخر مزامنة ناجحة: ' +
+        fmt(histLastSuccessAt ||
+          histReadState().lastSyncAt) +
+        (histLastError
+          ? ' · آخر خطأ ' + fmt(histLastError.at) + ': ' +
+            histLastError.message
+          : ' · ما في أخطاء مسجلة');
+      try {
+        if (typeof repToast === 'function') repToast(msg);
+        else if (typeof alert === 'function') alert(msg);
+      } catch (_) {}
+    }
+    let histLoaded = false;
+    let histLoadTries = 0;
+    /* Explicit-delete intent only. Absence from the local list is
+       NEVER a deletion by itself: a device that has not pulled an
+       order yet, a stale/reloaded list, or a merge race must not
+       tombstone orders created elsewhere (2026-12-13 incident:
+       today's orders vanished from both devices). Only ids marked
+       here by the page's own delete/clear actions may tombstone. */
+    const histExplicitDeletes = {};
+    function histMarkExplicitDelete(ids) {
+      const expires = Date.now() + 2 * 60 * 1000;
+      (Array.isArray(ids) ? ids : [ids]).forEach(id => {
+        if (id != null) histExplicitDeletes[String(id)] = expires;
+      });
+    }
+    function histIsExplicitDelete(id) {
+      const expires = histExplicitDeletes[String(id)] || 0;
+      if (expires && expires > Date.now()) return true;
+      delete histExplicitDeletes[String(id)];
+      return false;
+    }
+    /* Tombstones persisted by the pre-guard build may be bogus
+       absence-deletions; drop them once so they cannot delete
+       anything on the next sync. Genuine explicit deletes made
+       after this build recreate their tombstones. */
+    function histGuardLegacyTombstones() {
+      try {
+        if (window.localStorage.getItem(
+            'synergy_history_tomb_guard_v1')) return;
+        window.localStorage.removeItem(HIST_TOMB_KEY);
+        histTombCache = {};
+        window.localStorage.setItem(
+          'synergy_history_tomb_guard_v1', '1');
+      } catch (_) {}
+    }
+
+    function histLocalList() {
+      try {
+        return (typeof ordersHistoryList !== 'undefined' &&
+          Array.isArray(ordersHistoryList))
+          ? ordersHistoryList : null;
+      } catch (_) { return null; }
+    }
+    /* Canonical hash: the local order and its round-trip through
+       the orders table (histLocalToRow -> histRowToLocal) must
+       hash IDENTICALLY, or every pulled/pushed order looks
+       locally changed forever and pending never clears (owner
+       screenshot 2026-12-13 21:01: 234 pending, stamp frozen).
+       The round-trip drops unknown fields, turns undefined into
+       null/false/0 defaults, adds _syncSource/_syncPhone, and
+       rewrites item qty<->orderedQty, so hashing the raw local
+       object can never match the reconstructed copy. Hash the
+       canonical projection instead, with sorted keys (key order
+       differs between page-built and reconstructed orders) and
+       sync-only stamps stripped. Unfit orders (no items /
+       oversized) fall back to the canonical raw form. */
+    function histStableText(value, top) {
+      if (value === null || value === undefined) return 'null';
+      if (typeof value === 'number') {
+        return Number.isFinite(value) ? String(value + 0) : 'null';
+      }
+      if (typeof value === 'boolean') return String(value);
+      if (typeof value === 'string') return JSON.stringify(value);
+      if (Array.isArray(value)) {
+        return '[' + value.map(item =>
+          histStableText(item, false)).join(',') + ']';
+      }
+      if (typeof value === 'object') {
+        const keys = Object.keys(value).filter(key =>
+          value[key] !== undefined &&
+          !(top && (key === '_syncUpdatedAt' ||
+            key === '_syncSource'))).sort();
+        return '{' + keys.map(key =>
+          JSON.stringify(key) + ':' +
+          histStableText(value[key], false)).join(',') + '}';
+      }
+      return 'null';
+    }
+    function histHashText(text) {
+      let hash = 5381;
+      for (let i = 0; i < text.length; i++) {
+        hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+      }
+      return hash.toString(36) + ':' + text.length;
+    }
+    function histCanonicalOrder(order) {
+      try {
+        const row = histLocalToRow(order,
+          histEffectiveUpdated(order) || 0);
+        return row ? histRowToLocal(row) : null;
+      } catch (_) { return null; }
+    }
+    function histHash(order) {
+      try {
+        const canonical = histCanonicalOrder(order) || order;
+        return histHashText(histStableText(canonical, true));
+      } catch (_) { return ''; }
+    }
+    /* Pre-canonical hash, kept only to migrate stored sync
+       state: an order whose known hash matches the legacy hash
+       of its current local form is synced, not pending, so the
+       upgrade does not re-flood pending with all 230 orders. */
+    function histHashLegacy(order) {
+      try {
+        const text = JSON.stringify(order, (key, value) =>
+          key === '_syncUpdatedAt' ? undefined : value);
+        return histHashText(text);
+      } catch (_) { return ''; }
+    }
+    let histHashMigratedFor = null;
+    function histMigrateKnownHashes() {
+      if (!histLoaded) return;
+      const list = histLocalList();
+      if (!list) return;
+      const state = histReadState();
+      if (histHashMigratedFor === state) return;
+      histHashMigratedFor = state;
+      let dirty = false;
+      list.forEach(order => {
+        if (!order || order.id == null) return;
+        const entry = state.known[String(order.id)];
+        if (!entry || !entry.h) return;
+        const current = histLocalHash(order);
+        if (entry.h !== current &&
+            entry.h === histHashLegacy(order)) {
+          entry.h = current;
+          dirty = true;
+        }
+      });
+      if (dirty) histWriteState(state);
+    }
+    function histOrderTimestamp(order) {
+      const ts = Number(order && order.timestamp);
+      if (Number.isFinite(ts) && ts > 0) return ts;
+      const match = String((order && order.id) || '')
+        .match(/^ord_(\d{13})/);
+      if (match) return Number(match[1]);
+      const parsed = Date.parse((order && order.createdAt) || '');
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+    function histEffectiveUpdated(order) {
+      const stamped = Number(order && order._syncUpdatedAt);
+      if (Number.isFinite(stamped) && stamped > 0) return stamped;
+      return histOrderTimestamp(order);
+    }
+    function histReadJson(key, fallback) {
+      try {
+        const parsed = JSON.parse(
+          window.localStorage.getItem(key) || 'null');
+        return parsed == null ? fallback : parsed;
+      } catch (_) { return fallback; }
+    }
+    function histWriteJson(key, value) {
+      try {
+        window.localStorage.setItem(key, JSON.stringify(value));
+      } catch (_) {}
+    }
+    /* In-memory caches: the 2s tick must not JSON.parse the
+       225-entry state or re-hash every order. Snapshot hashes
+       are maintained by the mutation hook / merge; state and
+       tombstones are read once and written through. */
+    let histStateCache = null;
+    let histTombCache = null;
+    function histReadState() {
+      if (histStateCache) return histStateCache;
+      const state = histReadJson(HIST_STATE_KEY, null);
+      histStateCache = (!state || typeof state !== 'object' ||
+          !state.known || typeof state.known !== 'object')
+        ? { known: {}, lastSyncAt: 0, watermark: 0 }
+        : state;
+      if (!histStateCache.watermark) {
+        histStateCache.watermark = 0;
+      }
+      return histStateCache;
+    }
+    function histWriteState(state) {
+      histStateCache = state;
+      histWriteJson(HIST_STATE_KEY, state);
+    }
+    function histReadTombstones() {
+      if (histTombCache) return histTombCache;
+      const tombs = histReadJson(HIST_TOMB_KEY, null);
+      histTombCache = (tombs && typeof tombs === 'object' &&
+        !Array.isArray(tombs)) ? tombs : {};
+      return histTombCache;
+    }
+    function histWriteTombstones(tombs) {
+      histTombCache = tombs;
+      histWriteJson(HIST_TOMB_KEY, tombs);
+    }
+    function histLocalHash(order) {
+      const id = String(order && order.id);
+      if (histSnapshot && histSnapshot[id]) {
+        return histSnapshot[id];
+      }
+      const hash = histHash(order);
+      if (histSnapshot) histSnapshot[id] = hash;
+      return hash;
+    }
+    function histPendingIds() {
+      histMigrateKnownHashes();
+      const list = histLocalList() || [];
+      const known = histReadState().known;
+      const pending = [];
+      list.forEach(order => {
+        if (!order || order.id == null) return;
+        const entry = known[String(order.id)];
+        const hash = histLocalHash(order);
+        if (!entry || entry.h !== hash) {
+          /* Orders the table cannot accept (no items / oversized)
+             are marked unfit for this exact hash so they do not
+             retrigger a full sync every 2s forever. */
+          if (entry && entry.unfit && entry.h === hash) return;
+          pending.push(String(order.id));
+        }
+      });
+      return pending;
+    }
+    function histPendingCount() {
+      /* Union, not sum: a tombstoned id that is also locally
+         pending is one unsynced order, not two (234 pending
+         for 230 orders in the owner's screenshot). */
+      const ids = {};
+      histPendingIds().forEach(id => { ids[id] = true; });
+      Object.keys(histReadTombstones()).forEach(id => {
+        ids[id] = true;
+      });
+      return Object.keys(ids).length;
+    }
+    function histUnfitCount() {
+      const known = histReadState().known;
+      return (histLocalList() || []).filter(order => {
+        if (!order || order.id == null) return false;
+        const entry = known[String(order.id)];
+        return entry && entry.unfit &&
+          entry.h === histLocalHash(order);
+      }).length;
+    }
+    function histSetStatus(text) {
+      if (text === histStatusText) return;
+      histStatusText = text;
+      try {
+        ['synergyHistSyncStatus', 'synergyRepHistSyncStatus']
+          .forEach(id => {
+            const el = document.getElementById(id);
+            if (el && el.textContent !== text) {
+              el.textContent = text;
+            }
+            if (el && !el.__histDiag) {
+              el.__histDiag = true;
+              el.style.cursor = 'pointer';
+              el.title = 'اكبس لعرض آخر خطأ وآخر مزامنة ناجحة';
+              el.addEventListener('click', histShowDiagnostic);
+            }
+          });
+      } catch (_) {}
+    }
+    function histIdleStatus() {
+      if (repSessionExpired) {
+        return 'انتهت الجلسة، سجّل دخول المندوب من جديد';
+      }
+      const pending = histPendingCount();
+      if (typeof navigator !== 'undefined' &&
+          navigator.onLine === false) {
+        return '📴 أوفلاين' + (pending
+          ? ' — ' + pending + ' طلب بانتظار المزامنة' : '');
+      }
+      const last = histReadState().lastSyncAt;
+      if (pending && !last && !histLastSuccessAt) {
+        return '⏳ ' + pending + ' طلب بانتظار المزامنة…';
+      }
+      /* A failure newer than the last success must not hide
+         behind a stale «🔄 متزامن 16:38» stamp while hundreds
+         of orders sit pending: show the error + pending count
+         until a sync actually succeeds again. */
+      if (pending && histLastError &&
+          histLastError.at > Math.max(last || 0,
+            histLastSuccessAt || 0)) {
+        return '⚠️ تعذّرت مزامنة السجل' +
+          (histLastError.message
+            ? ' (' + histLastError.message + ')' : '') +
+          ' — ' + pending +
+          ' بانتظار المزامنة، عم يعيد المحاولة';
+      }
+      /* Idle = synced, even with pending/unfit leftovers: those
+         are a note, not a perpetual «عم يزامن». */
+      const unfit = histUnfitCount();
+      return (rtJoined ? '⚡ لحظي · ' : '') +
+        '🔄 متزامن' + (last
+        ? ' ' + ordersTimeLabel(new Date(last)).slice(0, 5)
+        : '') +
+        (pending ? ' · ' + pending + ' بانتظار المزامنة' : '') +
+        (unfit ? ' · ' + unfit + ' ما بينزامن (بدون مواد/كبير/مرفوض)'
+          : '');
+    }
+    function histEnsureStatusEl() {
+      try {
+        if (document.getElementById('synergyHistSyncStatus')) return;
+        const modal = document.getElementById('orderHistoryModal');
+        if (!modal) return;
+        const box = modal.querySelector('.modal-box') || modal;
+        const el = document.createElement('div');
+        el.id = 'synergyHistSyncStatus';
+        el.style.cssText = 'font-size:0.78rem;font-weight:800;' +
+          'color:#94a3b8;padding:6px 14px 0;text-align:right';
+        el.textContent = histStatusText || histIdleStatus();
+        const top = box.querySelector('.modal-top');
+        if (top && top.nextSibling) {
+          box.insertBefore(el, top.nextSibling);
+        } else {
+          box.appendChild(el);
+        }
+      } catch (_) {}
+    }
+    function histBackupOnce() {
+      try {
+        if (window.localStorage.getItem(HIST_BACKUP_KEY)) return;
+        const list = histLocalList();
+        if (!list || !list.length) return;
+        histWriteJson(HIST_BACKUP_KEY,
+          { at: Date.now(), orders: list });
+      } catch (_) {}
+    }
+    /* Local order -> orders row. Returns null when the order cannot
+       satisfy table constraints (no items / oversized lines). */
+    function histLocalToRow(order, updatedMs) {
+      try {
+        const items = Array.isArray(order.items) ? order.items : [];
+        if (!items.length || order.id == null) return null;
+        const meta = {
+          v: 1,
+          origin: order._syncSource ? 'synced' : 'rep-history',
+          name: order.name || '',
+          createdAt: order.createdAt || null,
+          timestamp: histOrderTimestamp(order) || null,
+          exchangeRate: Number(order.exchangeRate) || null,
+          sypRounding: order.sypRounding == null
+            ? null : order.sypRounding,
+          speciesCount: order.speciesCount == null
+            ? items.length : order.speciesCount,
+          totalPieces: order.totalPieces == null
+            ? null : order.totalPieces,
+          totalFullBoxes: order.totalFullBoxes == null
+            ? null : order.totalFullBoxes,
+          totalLoosePieces: order.totalLoosePieces == null
+            ? null : order.totalLoosePieces,
+          isCompleted: Boolean(order.isCompleted),
+          isDoneChecked: Boolean(order.isDoneChecked),
+          completedAt: order.completedAt || null,
+          updatedAtText: order.updatedAt || null,
+          phone: order._syncPhone || null,
+          notes: order._syncNotes || null
+        };
+        /* lines constraint: <=500 items AND pg_column_size
+           <=65536 BYTES. Arabic text is 2 bytes/char in UTF-8,
+           so a JS char count underestimates; measure bytes and
+           keep margin. Slim in tiers instead of giving up:
+           full -> minus data-URL/long strings (embedded product
+           photos are the usual blow-up) -> render whitelist ->
+           minimal, so an oversized order still syncs. */
+        const byteLen = text => {
+          try {
+            return new TextEncoder().encode(text).length;
+          } catch (_) {
+            return unescape(encodeURIComponent(text)).length;
+          }
+        };
+        const fits = candidate =>
+          byteLen(JSON.stringify(candidate)) <= 55000;
+        const num = value => {
+          const n = Number(value);
+          return Number.isFinite(n) ? n : 0;
+        };
+        let lines = items.slice(0, 500).map((item, index) => {
+          const line = Object.assign({}, item, {
+            orderedQty: num(item.orderedQty),
+            qty: num(item.orderedQty)
+          });
+          if (index === 0) line._synergyLocal = meta;
+          return line;
+        });
+        if (!fits(lines)) {
+          lines = lines.map(line => {
+            const slim = {};
+            Object.keys(line).forEach(key => {
+              const value = line[key];
+              if (typeof value === 'string' &&
+                  (value.startsWith('data:') ||
+                    value.length > 2000)) return;
+              slim[key] = value;
+            });
+            return slim;
+          });
+        }
+        if (!fits(lines)) {
+          lines = items.slice(0, 500).map((item, index) => {
+            const line = {
+              id: item.id, name: item.name, brand: item.brand,
+              pack: item.pack, unitPriceUSD: num(item.unitPriceUSD),
+              boxUSD: num(item.boxUSD), boxQty: num(item.boxQty),
+              unitTitle: item.unitTitle,
+              orderedQty: num(item.orderedQty),
+              qty: num(item.orderedQty),
+              orderUnitMode: item.orderUnitMode,
+              flavorQuantities: item.flavorQuantities || {},
+              selectedFlavor: item.selectedFlavor || null,
+              qtyFormatted: item.qtyFormatted,
+              lineSYP: num(item.lineSYP), lineUSD: num(item.lineUSD)
+            };
+            if (index === 0) line._synergyLocal = meta;
+            return line;
+          });
+        }
+        if (!fits(lines)) {
+          lines = items.slice(0, 500).map((item, index) => {
+            const line = {
+              id: item.id,
+              name: String(item.name || '').slice(0, 80),
+              orderedQty: num(item.orderedQty),
+              qty: num(item.orderedQty),
+              unitPriceUSD: num(item.unitPriceUSD),
+              lineUSD: num(item.lineUSD),
+              lineSYP: num(item.lineSYP)
+            };
+            if (index === 0) line._synergyLocal = meta;
+            return line;
+          });
+          if (!fits(lines)) return null;
+        }
+        let createdMs = histOrderTimestamp(order) || updatedMs;
+        /* A bogus timestamp (seconds vs ms, clock garbage) must
+           not make the row uninsertable forever. */
+        if (!(createdMs > 946684800000 &&
+              createdMs < 4102444800000)) {
+          createdMs = updatedMs;
+        }
+        const rate = Number(order.exchangeRate);
+        return {
+          id: String(order.id),
+          created_at: new Date(createdMs).toISOString(),
+          customer_name: String(order.name || '').slice(0, 120) ||
+            null,
+          customer_phone: order._syncPhone
+            ? String(order._syncPhone).slice(0, 40) : null,
+          notes: order._syncNotes
+            ? String(order._syncNotes).slice(0, 500)
+            : (order.isCompleted ? '✅ تم الطلب' : null),
+          lines,
+          total_usd: Math.min(1000000,
+            Math.max(0, Number(order.totalUSD) || 0)),
+          total_syp: Math.min(10000000000,
+            Math.max(0, Number(order.totalSYP) || 0)),
+          exchange_rate: (rate >= 1 && rate <= 1000000)
+            ? rate : null,
+          source: order._syncSource === 'storefront'
+            ? 'storefront' : 'offline',
+          deleted: false,
+          updated_at: new Date(updatedMs).toISOString(),
+          created_by: (repSession && repSession.user &&
+            repSession.user.id) || null
+        };
+      } catch (_) { return null; }
+    }
+    /* Orders row -> local order. Meta rows reconstruct the exact
+       local order; plain storefront/offline rows are synthesized
+       and marked with their source. */
+    function histRowToLocal(row) {
+      const lines = Array.isArray(row.lines) ? row.lines : [];
+      const meta = (lines[0] && lines[0]._synergyLocal) || null;
+      const updatedMs = Date.parse(row.updated_at || '') ||
+        Date.parse(row.created_at || '') || 0;
+      const items = lines.map(line => {
+        const item = Object.assign({}, line);
+        delete item._synergyLocal;
+        if (item.orderedQty == null) {
+          item.orderedQty = Number(line.qty) || 0;
+        }
+        delete item.qty;
+        return item;
+      });
+      if (meta) {
+        const order = {
+          id: row.id,
+          name: meta.name || row.customer_name || '',
+          createdAt: meta.createdAt || row.created_at,
+          timestamp: meta.timestamp ||
+            Date.parse(row.created_at || '') || 0,
+          exchangeRate: meta.exchangeRate ||
+            Number(row.exchange_rate) || 15900,
+          sypRounding: meta.sypRounding == null
+            ? 0 : meta.sypRounding,
+          speciesCount: meta.speciesCount == null
+            ? items.length : meta.speciesCount,
+          totalPieces: meta.totalPieces == null
+            ? items.reduce((sum, item) =>
+                sum + (Number(item.orderedQty) || 0), 0)
+            : meta.totalPieces,
+          totalFullBoxes: meta.totalFullBoxes,
+          totalLoosePieces: meta.totalLoosePieces,
+          totalSYP: Number(row.total_syp) || 0,
+          totalUSD: Number(row.total_usd) || 0,
+          isCompleted: Boolean(meta.isCompleted),
+          isDoneChecked: Boolean(meta.isDoneChecked),
+          completedAt: meta.completedAt || null,
+          items,
+          _syncUpdatedAt: updatedMs
+        };
+        if (meta.updatedAtText) order.updatedAt = meta.updatedAtText;
+        if (meta.origin === 'synced') {
+          order._syncSource = row.source || 'offline';
+        }
+        if (meta.phone) order._syncPhone = meta.phone;
+        if (meta.notes) order._syncNotes = meta.notes;
+        return order;
+      }
+      const rate = Number(row.exchange_rate) || 15900;
+      const createdMs = Date.parse(row.created_at || '') || 0;
+      const synthItems = items.map(line => {
+        const qty = Number(line.orderedQty) || 0;
+        const unit = Number(line.unitPriceUSD) || 0;
+        const boxQty = Number(line.boxQty) || 1;
+        const lineUSD = Number(line.lineUSD) || qty * unit;
+        return {
+          id: line.id,
+          name: line.name || '',
+          brand: line.brand || '',
+          pack: line.pack || '',
+          unitPriceUSD: unit,
+          boxUSD: Number(line.boxUSD) || unit * boxQty,
+          boxQty,
+          unitTitle: line.unitTitle || 'العلبة',
+          orderedQty: qty,
+          orderUnitMode: line.orderUnitMode || 'piece',
+          flavorQuantities: line.flavorQuantities || {},
+          selectedFlavor: line.selectedFlavor || null,
+          qtyFormatted: line.qtyFormatted || (qty + ' قطعة'),
+          lineSYP: Number(line.lineSYP) || lineUSD * rate,
+          lineUSD
+        };
+      });
+      return {
+        id: row.id,
+        name: (row.source === 'storefront' ? '🌐 ' : '📴 ') +
+          (row.customer_name || 'زبون بدون اسم'),
+        createdAt: createdMs
+          ? new Date(createdMs).toLocaleString('ar-SY')
+          : row.created_at,
+        timestamp: createdMs,
+        exchangeRate: rate,
+        sypRounding: 0,
+        speciesCount: synthItems.length,
+        totalPieces: synthItems.reduce((sum, item) =>
+          sum + (Number(item.orderedQty) || 0), 0),
+        totalFullBoxes: null,
+        totalLoosePieces: null,
+        totalSYP: Number(row.total_syp) || 0,
+        totalUSD: Number(row.total_usd) || 0,
+        isCompleted: false,
+        isDoneChecked: false,
+        completedAt: null,
+        items: synthItems,
+        _syncSource: row.source || 'offline',
+        _syncPhone: row.customer_phone || null,
+        _syncNotes: row.notes || null,
+        _syncUpdatedAt: updatedMs
+      };
+    }
+    async function histFetchAllOrders() {
+      const rows = [];
+      const pageSize = 1000;
+      for (let offset = 0; ; offset += pageSize) {
+        const response = await repAuthFetch(SB_URL +
+          '/rest/v1/orders?select=*&order=created_at.desc' +
+          '&limit=' + pageSize + '&offset=' + offset, {}, 20000);
+        if (!response.ok) {
+          throw new Error('HTTP ' + response.status);
+        }
+        const page = await response.json();
+        if (!Array.isArray(page)) break;
+        rows.push.apply(rows, page);
+        if (page.length < pageSize) break;
+      }
+      return rows;
+    }
+    /* Full rows only for the ids that actually changed. */
+    async function histFetchOrdersByIds(ids) {
+      const rows = [];
+      const unique = Array.from(new Set(ids.map(String)));
+      for (let i = 0; i < unique.length; i += 100) {
+        const chunk = unique.slice(i, i + 100);
+        const quoted = chunk.map(id =>
+          '"' + id.replace(/"/g, '') + '"').join(',');
+        const response = await repAuthFetch(SB_URL +
+          '/rest/v1/orders?select=*&id=in.(' +
+          encodeURIComponent(quoted) + ')', {}, 20000);
+        if (!response.ok) {
+          throw new Error('HTTP ' + response.status);
+        }
+        const page = await response.json();
+        if (Array.isArray(page)) rows.push.apply(rows, page);
+      }
+      return rows;
+    }
+    /* Tiny probe: id/updated_at/deleted only. With a watermark
+       it returns just rows changed since then (idle tick = one
+       tiny query, usually an empty array); fullLight re-checks
+       every id to catch updates that did not bump updated_at. */
+    let histLastFullLightAt = 0;
+    async function histLightProbe(fullLight) {
+      const state = histReadState();
+      const watermark = state.watermark || 0;
+      const filter = (!fullLight && watermark)
+        ? '&updated_at=gt.' +
+          encodeURIComponent(new Date(watermark).toISOString())
+        : '';
+      /* Paginate: a single limit=1000 page (oldest first) would
+         silently stop reconciling newer orders once the log
+         passes 1000 rows, and missing ones would never re-pull. */
+      const rows = [];
+      for (let offset = 0; ; offset += 1000) {
+        const response = await repAuthFetch(SB_URL +
+          '/rest/v1/orders?select=id,updated_at,deleted' + filter +
+          '&order=updated_at.asc,id.asc&limit=1000&offset=' + offset,
+          {}, 8000);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const page = await response.json();
+        if (!Array.isArray(page)) break;
+        rows.push.apply(rows, page);
+        if (page.length < 1000) break;
+      }
+      const known = state.known;
+      const changedIds = [];
+      let maxU = watermark;
+      /* Local presence check (2026-12-16: phone showed 225
+         completed vs tablet 235, both «متزامن»): the known-state
+         can claim an order is synced while the local list no
+         longer holds it (storage eviction / partial clear), and
+         the watermark probe then never re-pulls it. A live remote
+         row missing from the local list is always a change. */
+      const localIds = {};
+      (histLocalList() || []).forEach(order => {
+        if (order && order.id != null) {
+          localIds[String(order.id)] = true;
+        }
+      });
+      rows.forEach(row => {
+        const remoteU = Date.parse(row.updated_at || '') || 0;
+        if (remoteU > maxU) maxU = remoteU;
+        const entry = known[String(row.id)];
+        const missingLocally = !row.deleted &&
+          !localIds[String(row.id)];
+        /* Unfit local order (cannot enter the table): its remote
+           row must not retrigger a sync every tick forever. */
+        const unfitUnchanged = entry && entry.unfit &&
+          histSnapshot &&
+          histSnapshot[String(row.id)] === entry.h;
+        if (!unfitUnchanged &&
+            (missingLocally || !entry ||
+            (entry.u || 0) < remoteU ||
+            Boolean(entry.d) !== Boolean(row.deleted))) {
+          changedIds.push(String(row.id));
+        }
+      });
+      if (fullLight) {
+        histLastFullLightAt = Date.now();
+        /* Advance past everything just seen (even an empty DB)
+           so the next tick is a tiny watermark probe, not
+           another full reconciliation. The 5-minute fullLight
+           still catches anything clock skew might hide. */
+        if (!changedIds.length && maxU < Date.now()) {
+          maxU = Date.now();
+        }
+      }
+      return { rows, changedIds, maxU };
+    }
+    /* Upsert with row isolation + real PostgREST errors.
+       Returns {failed:[ids], errors:{id:{status,code,message}},
+       firstError:'HTTP 415 ...'} so the status/diagnostic can
+       say WHY, not just «تعذرت مزامنة N طلب». Chunks are
+       byte-budgeted (~512KB) as well as count-capped: 50 rows
+       of near-64KB lines is a multi-MB request that times out
+       on mobile data and looks like a total sync failure. */
+    async function histUpsertRows(rows) {
+      const failed = [];
+      const errors = {};
+      let firstError = '';
+      let authDead = false;
+      const noteError = (id, error) => {
+        const info = {
+          status: (error && error.status) || 0,
+          code: (error && error.code) || '',
+          message: (error && error.message) || String(error || '')
+        };
+        if (id != null) errors[String(id)] = info;
+        if (!firstError) {
+          firstError = (info.status
+            ? 'HTTP ' + info.status + ' ' : '') +
+            (info.code ? info.code + ' ' : '') +
+            info.message;
+          firstError = firstError.trim().slice(0, 180);
+        }
+        return info;
+      };
+      const post = async body => {
+        const response = await repAuthFetch(SB_URL +
+          '/rest/v1/orders?on_conflict=id', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates,return=minimal'
+          },
+          body: JSON.stringify(body)
+        }, 20000);
+        if (!response.ok) {
+          let detail = {};
+          try { detail = await response.json(); } catch (_) {}
+          const error = new Error(
+            detail.message || detail.hint ||
+            ('HTTP ' + response.status));
+          error.status = response.status;
+          error.code = detail.code || '';
+          throw error;
+        }
+        return response;
+      };
+      const chunks = [];
+      let chunk = [];
+      let chunkBytes = 0;
+      rows.forEach(row => {
+        let size = 0;
+        try { size = JSON.stringify(row).length; } catch (_) {}
+        if (chunk.length &&
+            (chunk.length >= 50 || chunkBytes + size > 524288)) {
+          chunks.push(chunk);
+          chunk = [];
+          chunkBytes = 0;
+        }
+        chunk.push(row);
+        chunkBytes += size;
+      });
+      if (chunk.length) chunks.push(chunk);
+      for (let c = 0; c < chunks.length && !authDead; c++) {
+        const part = chunks[c];
+        try {
+          await post(part);
+        } catch (error) {
+          noteError(null, error);
+          if ((error && error.status === 401) ||
+              repSessionExpired) {
+            /* Dead session: repAuthFetch already tried refresh
+               + retry (or expired the session). Do not hammer
+               the DB row-by-row with a dead token; everything
+               left stays pending locally for after re-login. */
+            authDead = true;
+            chunks.slice(c).forEach(rest => rest.forEach(row => {
+              failed.push(String(row.id));
+              noteError(row.id, error);
+            }));
+            break;
+          }
+          /* Isolate a bad row instead of losing the whole
+             chunk: the other rows still sync, only the
+             rejected row stays pending, with its reason. */
+          for (let j = 0; j < part.length; j++) {
+            try {
+              await post([part[j]]);
+            } catch (singleError) {
+              failed.push(String(part[j].id));
+              noteError(part[j].id, singleError);
+              if ((singleError && singleError.status === 401) ||
+                  repSessionExpired) {
+                authDead = true;
+                part.slice(j + 1).forEach(row => {
+                  failed.push(String(row.id));
+                  noteError(row.id, singleError);
+                });
+                chunks.slice(c + 1).forEach(rest =>
+                  rest.forEach(row => {
+                    failed.push(String(row.id));
+                    noteError(row.id, singleError);
+                  }));
+                break;
+              }
+            }
+          }
+        }
+      }
+      return { failed, errors, firstError };
+    }
+    function histRefreshSnapshot() {
+      const list = histLocalList() || [];
+      histSnapshot = {};
+      list.forEach(order => {
+        if (order && order.id != null) {
+          histSnapshot[String(order.id)] = histHash(order);
+        }
+      });
+    }
+    function histApplyMerged(merged, changedIds, removeIds) {
+      try { ordersHistoryList = merged; } catch (_) { return false; }
+      histSuppressHook = true;
+      try {
+        if (typeof saveOrderHistoryToStorage === 'function') {
+          saveOrderHistoryToStorage();
+        }
+      } catch (_) {}
+      histSuppressHook = false;
+      /* Snapshot: only changed/removed ids, not all 225 hashes. */
+      if (!histSnapshot) histSnapshot = {};
+      (removeIds || []).forEach(id => {
+        delete histSnapshot[String(id)];
+      });
+      const changedSet = {};
+      (changedIds || []).forEach(id => {
+        changedSet[String(id)] = true;
+      });
+      merged.forEach(order => {
+        if (order && order.id != null &&
+            changedSet[String(order.id)]) {
+          histSnapshot[String(order.id)] = histHash(order);
+        }
+      });
+      try {
+        if (typeof updateOrderHistoryBadges === 'function') {
+          updateOrderHistoryBadges();
+        }
+      } catch (_) {}
+      /* Re-render the history list only when it is on screen;
+         rendering 225 rows into a hidden modal every sync was
+         pure phone-CPU waste. It renders fresh on open. */
+      try {
+        const modal = document.getElementById('orderHistoryModal');
+        const visible = modal &&
+          (modal.classList.contains('active') ||
+            modal.style.display === 'block' ||
+            modal.style.display === 'flex');
+        if (visible &&
+            typeof renderOrderHistoryList === 'function') {
+          renderOrderHistoryList();
+        }
+      } catch (_) {}
+      return true;
+    }
+    let histQueuedOpts = null;
+    async function syncHistory(reason, opts) {
+      opts = opts || {};
+      if (!repVerified || !repSession ||
+          !repSession.access_token) return false;
+      const list = histLocalList();
+      if (!list) return false;
+      if (!histLoaded) {
+        /* Page loads stored history after DOMContentLoaded;
+           syncing the embedded defaults before that could overwrite
+           the owner's stored record. Wait for the load hook, but
+           cap the wait: if the page already loaded history before
+           our hook was installed, the hook never fires and sync
+           would retry silently forever behind a stale stamp.
+           After ~21s the list on screen is the loaded record
+           (a late load re-syncs via the wrapper, and absence
+           never tombstones), so proceed instead of freezing. */
+        histLoadTries++;
+        if (histLoadTries > 30) {
+          histLoaded = true;
+          histRefreshSnapshot();
+        } else {
+          setTimeout(() => syncHistory(reason, opts), 700);
+          return false;
+        }
+      }
+      if (typeof navigator !== 'undefined' &&
+          navigator.onLine === false) {
+        histSetStatus(histIdleStatus());
+        return false;
+      }
+      if (Date.now() < repAuthRetryAfter) {
+        /* Auth refresh recently failed on network: wait out
+           the backoff instead of fetching with a dead token
+           on every mutation/panel-open. Pending orders stay
+           local and sync after the window (light tick). This
+           gate must not be silent: it froze the status on an
+           old «متزامن» stamp with 234 pending and no error. */
+        if (!histLastError ||
+            Date.now() - histLastError.at > 30000) {
+          histLastError = {
+            message: 'تعذر تجديد جلسة الدخول',
+            at: Date.now()
+          };
+        }
+        histSetStatus(histIdleStatus());
+        return false;
+      }
+      if (histSyncInFlight) {
+        histSyncQueued = true;
+        if (opts.changedIds && opts.changedIds.length) {
+          const prev = (histQueuedOpts &&
+            histQueuedOpts.changedIds) || [];
+          histQueuedOpts = {
+            changedIds: prev.concat(opts.changedIds),
+            lightMaxU: Math.max(
+              (histQueuedOpts && histQueuedOpts.lightMaxU) || 0,
+              opts.lightMaxU || 0)
+          };
+        }
+        return false;
+      }
+      histSyncInFlight = true;
+      try {
+        histBackupOnce();
+        const state = histReadState();
+        const known = state.known;
+        const tombs = histReadTombstones();
+        const pendingIds = histPendingIds();
+        const full = Boolean(opts.full) ||
+          (!state.watermark && !Object.keys(known).length);
+        let changedIds = opts.changedIds || null;
+        let lightMaxU = opts.lightMaxU || 0;
+        if (!full && !changedIds) {
+          /* Login/modal/panel/mutation entry points: probe first
+             so an idle open costs one tiny query, not a full
+             pull of every order with its lines. */
+          /* Opening the record (or logging in) always runs the
+             full id-only reconciliation: the watermark probe alone
+             cannot see older orders missing from this device. */
+          const probe = await histLightProbe(
+            !state.watermark || reason === 'modal-open' ||
+            reason === 'login' || reason === 'panel-open' ||
+            reason === 'history-loaded');
+          changedIds = probe.changedIds;
+          lightMaxU = probe.maxU;
+          if (!changedIds.length && !pendingIds.length &&
+              !Object.keys(tombs).length) {
+            if (lightMaxU > (state.watermark || 0)) {
+              state.watermark = lightMaxU;
+              state.lastSyncAt = Date.now();
+              histWriteState(state);
+            }
+            histNoteSuccess();
+            histSetStatus(histIdleStatus());
+            return true;
+          }
+        }
+        /* Only claim «عم يزامن» when there is real push/pull
+           work; idle checks keep the synced stamp. */
+        if (full || (changedIds && changedIds.length) ||
+            pendingIds.length || Object.keys(tombs).length) {
+          histSetStatus('⏳ عم يزامن السجل…');
+        }
+        let remoteRows;
+        if (full) {
+          remoteRows = await histFetchAllOrders();
+        } else {
+          const fetchIds = (changedIds || [])
+            .concat(pendingIds)
+            .concat(Object.keys(tombs));
+          remoteRows = fetchIds.length
+            ? await histFetchOrdersByIds(fetchIds) : [];
+        }
+        const localById = {};
+        const startHashes = {};
+        list.forEach(order => {
+          if (order && order.id != null) {
+            localById[String(order.id)] = order;
+            startHashes[String(order.id)] = histLocalHash(order);
+          }
+        });
+        const remoteById = {};
+        let maxRemoteU = lightMaxU;
+        remoteRows.forEach(row => {
+          remoteById[String(row.id)] = row;
+          const remoteU = Date.parse(row.updated_at || '') || 0;
+          if (remoteU > maxRemoteU) maxRemoteU = remoteU;
+        });
+        const pushRows = [];
+        const pushIds = [];
+        const queuedIds = {};
+        const pushUpdatedById = {};
+        const applyById = {};
+        const removeIds = {};
+        const newKnown = Object.assign({}, known);
+        let stateDirty = false;
+        const setKnown = (id, entry) => {
+          const prev = newKnown[id];
+          if (!prev || prev.h !== entry.h ||
+              prev.u !== entry.u ||
+              Boolean(prev.d) !== Boolean(entry.d) ||
+              Boolean(prev.unfit) !== Boolean(entry.unfit) ||
+              (prev.err || '') !== (entry.err || '')) {
+            newKnown[id] = entry;
+            stateDirty = true;
+          }
+        };
+        const queuePush = (order, updatedMs) => {
+          const id = String(order.id);
+          if (queuedIds[id]) return true;
+          /* updated_at = now so other devices' watermark probes
+             see the change on their next 2s tick. */
+          const rowUpdated = Math.max(updatedMs || 0, Date.now(),
+            (state.watermark || 0) + 1);
+          const row = histLocalToRow(order, rowUpdated);
+          if (!row) {
+            setKnown(id, {
+              h: startHashes[id] || histHash(order),
+              u: (known[id] && known[id].u) || 0,
+              unfit: 1
+            });
+            return false;
+          }
+          queuedIds[id] = true;
+          pushRows.push(row);
+          pushIds.push(id);
+          pushUpdatedById[id] = rowUpdated;
+          return true;
+        };
+        remoteRows.forEach(row => {
+          const id = String(row.id);
+          const local = localById[id];
+          const tombMs = Number(tombs[id]) || 0;
+          const remoteU = Date.parse(row.updated_at || '') ||
+            Date.parse(row.created_at || '') || 0;
+          if (row.deleted) {
+            if (local) {
+              const localChanged = !known[id] ||
+                known[id].h !== startHashes[id];
+              if (localChanged &&
+                  histEffectiveUpdated(local) > remoteU) {
+                queuePush(local, histEffectiveUpdated(local));
+              } else {
+                removeIds[id] = true;
+                delete tombs[id];
+                setKnown(id, { h: '', u: remoteU, d: 1 });
+              }
+            } else {
+              delete tombs[id];
+              setKnown(id, { h: '', u: remoteU, d: 1 });
+            }
+            return;
+          }
+          if (tombMs) {
+            if (tombMs >= remoteU) {
+              /* Full row copy: upsert proposed row must satisfy
+                 the lines constraint even on conflict-update. */
+              const tombRow = Object.assign({}, row, {
+                deleted: true,
+                updated_at: new Date(tombMs).toISOString()
+              });
+              if (!queuedIds[id]) {
+                queuedIds[id] = true;
+                pushRows.push(tombRow);
+                pushIds.push(id);
+                pushUpdatedById[id] = tombMs;
+              }
+            } else {
+              delete tombs[id];
+              applyById[id] = histRowToLocal(row);
+            }
+            return;
+          }
+          if (!local) {
+            applyById[id] = histRowToLocal(row);
+            return;
+          }
+          const localHash = startHashes[id];
+          /* Fast path: known state already matches both sides —
+             no row conversion, no hashing of the remote copy. */
+          if (known[id] && known[id].h === localHash &&
+              (known[id].u || 0) >= remoteU) {
+            return;
+          }
+          const remoteLocal = histRowToLocal(row);
+          const remoteHash = histHash(remoteLocal);
+          if (localHash === remoteHash) {
+            setKnown(id, {
+              h: localHash,
+              u: Math.max(remoteU,
+                (known[id] && known[id].u) || 0)
+            });
+            return;
+          }
+          const localChanged = !known[id] ||
+            known[id].h !== localHash;
+          const remoteChanged = !known[id] ||
+            known[id].h !== remoteHash ||
+            (known[id].u || 0) < remoteU;
+          if (localChanged && !remoteChanged) {
+            queuePush(local, histEffectiveUpdated(local));
+          } else if (remoteChanged && !localChanged) {
+            applyById[id] = remoteLocal;
+          } else if (histEffectiveUpdated(local) > remoteU) {
+            queuePush(local, histEffectiveUpdated(local));
+          } else {
+            applyById[id] = remoteLocal;
+          }
+        });
+        /* Tombstones with no remote row can never clear in the
+           incremental path (only full sync dropped them), so
+           they counted pending forever and blocked the local
+           order from pushing. The fetch above asked for every
+           tomb id, so absence here is authoritative: no remote
+           + no local = done; no remote + local present = the
+           order is back, drop the tomb and let it push. A
+           delete that landed during the fetch (in start list,
+           gone from current list) keeps its tombstone. */
+        const currentIds = {};
+        (histLocalList() || []).forEach(order => {
+          if (order && order.id != null) {
+            currentIds[String(order.id)] = true;
+          }
+        });
+        Object.keys(tombs).forEach(id => {
+          if (remoteById[id]) return;
+          if (localById[id] && !currentIds[id]) return;
+          delete tombs[id];
+          if (!localById[id]) {
+            delete newKnown[id];
+            stateDirty = true;
+          }
+        });
+        if (full) {
+          list.forEach(order => {
+            if (!order || order.id == null) return;
+            const id = String(order.id);
+            if (remoteById[id] || tombs[id]) return;
+            queuePush(order, histEffectiveUpdated(order));
+          });
+          Object.keys(tombs).forEach(id => {
+            if (!remoteById[id] && !localById[id]) {
+              delete tombs[id];
+              delete newKnown[id];
+              stateDirty = true;
+            }
+          });
+        } else {
+          /* Incremental: push only locally-pending orders that
+             the remote-row pass did not already handle. Absence
+             from the fetched subset means nothing (never a
+             deletion, never a reason to push everything). */
+          pendingIds.forEach(id => {
+            if (remoteById[id] || tombs[id] || queuedIds[id]) {
+              return;
+            }
+            const order = localById[id];
+            if (order) {
+              queuePush(order, histEffectiveUpdated(order));
+            }
+          });
+        }
+        /* Race guard: orders added/edited locally while the fetch
+           was in flight must not be overwritten by this sync's
+           stale snapshot. The mutation hook keeps histSnapshot
+           current, so comparing against it is O(pushes), not
+           O(all orders). Skip changed-since-start ids; the
+           queued follow-up sync handles them. */
+        const currentHashById = histSnapshot || startHashes;
+        const safePushRows = [];
+        const safePushIds = [];
+        pushRows.forEach((row, index) => {
+          const id = pushIds[index];
+          const changedDuringSync = !tombs[id] &&
+            startHashes[id] &&
+            currentHashById[id] !== startHashes[id];
+          if (changedDuringSync) {
+            histSyncQueued = true;
+            return;
+          }
+          safePushRows.push(row);
+          safePushIds.push(id);
+        });
+        const pushResult = safePushRows.length
+          ? await histUpsertRows(safePushRows)
+          : { failed: [], errors: {}, firstError: '' };
+        const failed = pushResult.failed;
+        const failedSet = {};
+        failed.forEach(id => { failedSet[id] = true; });
+        /* Row-specific constraint rejections (check/not-null/
+           bad-input/too-long) will fail identically on every
+           retry until the order itself changes: mark that hash
+           unfit with the reason so the other orders sync and
+           this one shows as pending-with-reason instead of
+           re-failing the whole record every tick. Systemic
+           errors (401/403/415/5xx/network) never mark unfit. */
+        const rowBadCodes = {
+          '23514': 1, '23502': 1, '22P02': 1, '22001': 1,
+          '22003': 1, '23505': 1
+        };
+        failed.forEach(id => {
+          const info = pushResult.errors[id];
+          if (info && rowBadCodes[info.code] &&
+              localById[id] && !tombs[id]) {
+            setKnown(id, {
+              h: startHashes[id],
+              u: (known[id] && known[id].u) || 0,
+              unfit: 1,
+              err: (info.code + ' ' + info.message).slice(0, 160)
+            });
+          }
+        });
+        safePushIds.forEach(id => {
+          if (failedSet[id]) return;
+          const local = localById[id];
+          if (local && !tombs[id]) {
+            setKnown(id, {
+              h: startHashes[id],
+              u: pushUpdatedById[id] || Date.now()
+            });
+          } else if (tombs[id]) {
+            setKnown(id, { h: '', u: tombs[id], d: 1 });
+            delete tombs[id];
+          }
+        });
+        /* Merge pulls into the CURRENT local list, not the stale
+           snapshot from sync start (never wipe on failure: we only
+           reach here after a successful fetch). Orders added or
+           edited during the sync survive; a remote deletion only
+           removes an order unchanged since sync start. */
+        const latestList = histLocalList() || list;
+        const latestById = {};
+        latestList.forEach(order => {
+          if (order && order.id != null) {
+            latestById[String(order.id)] = order;
+          }
+        });
+        let merged = latestList.filter(order => {
+          if (!order) return false;
+          const id = String(order.id);
+          if (!removeIds[id]) return true;
+          if (startHashes[id] &&
+              currentHashById[id] !== startHashes[id]) {
+            histSyncQueued = true;
+            return true;
+          }
+          return false;
+        });
+        const mergedIndex = {};
+        merged.forEach((order, index) => {
+          if (order && order.id != null) {
+            mergedIndex[String(order.id)] = index;
+          }
+        });
+        Object.keys(applyById).forEach(id => {
+          const incoming = applyById[id];
+          if (latestById[id] && startHashes[id] &&
+              currentHashById[id] !== startHashes[id]) {
+            histSyncQueued = true;
+            return;
+          }
+          if (id in mergedIndex) {
+            merged[mergedIndex[id]] = incoming;
+          } else {
+            const ts = histOrderTimestamp(incoming);
+            let insertAt = merged.findIndex(order =>
+              histOrderTimestamp(order) < ts);
+            if (insertAt === -1) insertAt = merged.length;
+            merged.splice(insertAt, 0, incoming);
+            /* Indexes after insertAt shifted; rebuild lazily by
+               clearing — applies are normally a handful. */
+            Object.keys(mergedIndex).forEach(key => {
+              if (mergedIndex[key] >= insertAt) {
+                mergedIndex[key]++;
+              }
+            });
+            mergedIndex[id] = insertAt;
+          }
+          setKnown(id, {
+            h: histHash(incoming),
+            u: histEffectiveUpdated(incoming)
+          });
+        });
+        if (Object.keys(applyById).length ||
+            Object.keys(removeIds).length) {
+          histApplyMerged(merged, Object.keys(applyById),
+            Object.keys(removeIds));
+        }
+        histWriteTombstones(tombs);
+        state.known = newKnown;
+        if (maxRemoteU > (state.watermark || 0)) {
+          state.watermark = maxRemoteU;
+          stateDirty = true;
+        }
+        const nowMs = Date.now();
+        /* lastSyncAt is the last SUCCESS stamp: a sync with
+           failed pushes must not advance it, or the status
+           shows a fresh «متزامن» over pending orders and the
+           error-vs-stamp comparison in histIdleStatus loses. */
+        const prevSyncAt = state.lastSyncAt || 0;
+        if (!failed.length) state.lastSyncAt = nowMs;
+        if (stateDirty || (!failed.length &&
+            nowMs - prevSyncAt > 60000)) {
+          histWriteState(state);
+        } else {
+          histStateCache = state;
+        }
+        if (failed.length) {
+          histNoteFailure(new Error('تعذرت مزامنة ' +
+            failed.length + ' طلب' +
+            (pushResult.firstError
+              ? ': ' + pushResult.firstError : '')));
+        } else {
+          histNoteSuccess();
+          histSetStatus(histIdleStatus());
+        }
+        if (ordersListOpen &&
+            (safePushIds.length ||
+              Object.keys(applyById).length ||
+              Object.keys(removeIds).length)) {
+          refreshRepOrders();
+        }
+        return !failed.length;
+      } catch (error) {
+        /* Timeout/network/HTTP: clear in-flight (finally),
+           show retry state, back off the light tick. Local
+           orders are untouched — merge-only. */
+        histNoteFailure(error);
+        return false;
+      } finally {
+        histSyncInFlight = false;
+        if (histSyncQueued) {
+          histSyncQueued = false;
+          const queued = histQueuedOpts;
+          histQueuedOpts = null;
+          if (queued && queued.changedIds &&
+              queued.changedIds.length) {
+            setTimeout(() => syncHistory('queued', queued),
+              HIST_SYNC_DEBOUNCE_MS);
+          } else {
+            scheduleHistorySync();
+          }
+        }
+      }
+    }
+    function scheduleHistorySync() {
+      if (!repVerified) {
+        histSetStatus(histIdleStatus());
+        return false;
+      }
+      if (histSyncTimer) clearTimeout(histSyncTimer);
+      histSyncTimer = setTimeout(() => {
+        histSyncTimer = null;
+        syncHistory('mutation');
+      }, HIST_SYNC_DEBOUNCE_MS);
+      return true;
+    }
+    async function histLightCheck() {
+      if (!repVerified || !repSession ||
+          !repSession.access_token || document.hidden ||
+          histLightInFlight) {
+        return false;
+      }
+      if (Date.now() - lastHistLightAt <
+          rtPollIntervalMs() - 250) return false;
+      lastHistLightAt = Date.now();
+      histLightInFlight = true;
+      try { return await histLightCheckInner(); }
+      finally { histLightInFlight = false; }
+    }
+    async function histLightCheckInner() {
+      if (Date.now() < histNextRetryAt) {
+        /* Backoff after a failure: keep the error status
+           current instead of leaving a stale synced stamp. */
+        histSetStatus(histIdleStatus());
+        return false;
+      }
+      if (histPendingCount() > 0) return syncHistory('pending');
+      try {
+        /* Idle tick: one tiny watermark probe (usually []).
+           Every 5 minutes a full id-only reconciliation catches
+           any update that did not bump updated_at. */
+        const fullLight = !histReadState().watermark ||
+          Date.now() - histLastFullLightAt > 5 * 60 * 1000;
+        const probe = await histLightProbe(fullLight);
+        if (probe.changedIds.length) {
+          return syncHistory('light-check', {
+            changedIds: probe.changedIds,
+            lightMaxU: probe.maxU
+          });
+        }
+        const state = histReadState();
+        if (probe.maxU > (state.watermark || 0)) {
+          state.watermark = probe.maxU;
+          state.lastSyncAt = Date.now();
+          histWriteState(state);
+        } else {
+          state.lastSyncAt = Date.now();
+          histStateCache = state;
+        }
+        histNoteSuccess();
+        /* Zero-change tick ends synced — refresh the stamp so
+           a stale «⏳ عم يزامن» never lingers. */
+        histSetStatus(histIdleStatus());
+        return true;
+      } catch (error) {
+        histNoteFailure(error);
+        return false;
+      }
+    }
+    function onHistorySaved() {
+      if (histSuppressHook) return;
+      if (!histLoaded) { histRefreshSnapshot(); return; }
+      const list = histLocalList();
+      if (!list) return;
+      if (!histSnapshot) {
+        histRefreshSnapshot();
+        return;
+      }
+      const now = Date.now();
+      const current = {};
+      let changed = false;
+      let addedOrChanged = 0;
+      list.forEach(order => {
+        if (!order || order.id == null) return;
+        const id = String(order.id);
+        const hash = histHash(order);
+        current[id] = hash;
+        if (histSnapshot[id] !== hash) {
+          /* Hash excludes _syncUpdatedAt, so no re-hash needed. */
+          order._syncUpdatedAt = now;
+          changed = true;
+          addedOrChanged++;
+        }
+      });
+      const removed = Object.keys(histSnapshot)
+        .filter(id => !(id in current));
+      /* Only explicit delete/clear actions tombstone. Any other
+         absence (stale list, reload race, not-yet-pulled order,
+         import replace) just schedules a sync, which pulls the
+         order back from the DB instead of deleting it everywhere. */
+      const explicitRemoved = removed.filter(histIsExplicitDelete);
+      if (explicitRemoved.length) {
+        const tombs = histReadTombstones();
+        explicitRemoved.forEach(id => { tombs[id] = now; });
+        histWriteTombstones(tombs);
+        changed = true;
+      } else if (removed.length) {
+        changed = true;
+      }
+      histSnapshot = current;
+      if (!changed) return;
+      /* Persist the _syncUpdatedAt stamps just written. */
+      histSuppressHook = true;
+      try {
+        if (typeof saveOrderHistoryToStorage === 'function') {
+          saveOrderHistoryToStorage();
+        }
+      } catch (_) {}
+      histSuppressHook = false;
+      /* histSnapshot already = current; re-hashing all orders
+         here was a second full pass on every local save. */
+      scheduleHistorySync();
+    }
+    function installHistoryHooks() {
+      histGuardLegacyTombstones();
+      /* Mark explicit delete intent from the page's own actions;
+         these are the ONLY removals allowed to tombstone. */
+      try {
+        if (typeof deleteHistoryOrder === 'function' &&
+            !deleteHistoryOrder.__synergyHistSyncHook) {
+          const originalDelete = deleteHistoryOrder;
+          const deleteWrapper = function (orderId) {
+            histMarkExplicitDelete([orderId]);
+            return originalDelete.apply(this, arguments);
+          };
+          deleteWrapper.__synergyHistSyncHook = true;
+          deleteHistoryOrder = deleteWrapper;
+        }
+      } catch (_) {}
+      try {
+        if (typeof confirmClearAllOrderHistory === 'function' &&
+            !confirmClearAllOrderHistory.__synergyHistSyncHook) {
+          const originalClear = confirmClearAllOrderHistory;
+          const clearWrapper = function () {
+            try {
+              const isCompTab =
+                (typeof activeOrderHistoryTab !== 'undefined' &&
+                  activeOrderHistoryTab === 'completed');
+              histMarkExplicitDelete((histLocalList() || [])
+                .filter(order => order &&
+                  Boolean(order.isCompleted) === isCompTab)
+                .map(order => order.id));
+            } catch (_) {}
+            return originalClear.apply(this, arguments);
+          };
+          clearWrapper.__synergyHistSyncHook = true;
+          confirmClearAllOrderHistory = clearWrapper;
+        }
+      } catch (_) {}
+      if (!histHookInstalled) {
+        try {
+          const original =
+            (typeof saveOrderHistoryToStorage === 'function')
+              ? saveOrderHistoryToStorage : null;
+          if (original && original.__synergyHistSyncHook) {
+            histHookInstalled = true;
+          } else if (original) {
+            const wrapper = function (...args) {
+              const result = original.apply(this, args);
+              try { onHistorySaved(); } catch (_) {}
+              return result;
+            };
+            wrapper.__synergyHistSyncHook = true;
+            saveOrderHistoryToStorage = wrapper;
+            histHookInstalled = true;
+            histRefreshSnapshot();
+          }
+        } catch (_) {}
+      }
+      try {
+        const loadOriginal =
+          (typeof loadOrderHistoryFromStorage === 'function')
+            ? loadOrderHistoryFromStorage : null;
+        if (!loadOriginal) {
+          histLoaded = true;
+        } else if (!loadOriginal.__synergyHistSyncHook) {
+          const loadWrapper = function (...args) {
+            const result = loadOriginal.apply(this, args);
+            histLoaded = true;
+            histRefreshSnapshot();
+            if (repVerified) syncHistory('history-loaded');
+            return result;
+          };
+          loadWrapper.__synergyHistSyncHook = true;
+          loadOrderHistoryFromStorage = loadWrapper;
+        }
+      } catch (_) { histLoaded = true; }
+      if (!histModalHookInstalled) {
+        try {
+          const original =
+            (typeof openOrderHistoryModal === 'function')
+              ? openOrderHistoryModal : null;
+          if (original && original.__synergyHistSyncHook) {
+            histModalHookInstalled = true;
+          } else if (original) {
+            const wrapper = function (...args) {
+              const result = original.apply(this, args);
+              try {
+                histEnsureStatusEl();
+                histSetStatus(histStatusText ||
+                  histIdleStatus());
+                if (repVerified) syncHistory('modal-open');
+              } catch (_) {}
+              return result;
+            };
+            wrapper.__synergyHistSyncHook = true;
+            openOrderHistoryModal = wrapper;
+            histModalHookInstalled = true;
+          }
+        } catch (_) {}
+      }
+      return histHookInstalled;
+    }
+    function startHistorySync() {
+      try { installHistoryHooks(); } catch (_) {}
+      histEnsureStatusEl();
+      try { startRealtimeOrders(); } catch (_) {}
+      syncHistory('login');
+      if (histLightTimer) clearInterval(histLightTimer);
+      histLightTimer = setInterval(histLightCheck,
+        HIST_LIGHT_CHECK_MS);
+    }
+    function stopHistorySync() {
+      try { stopRealtimeOrders(); } catch (_) {}
+      if (histLightTimer) {
+        clearInterval(histLightTimer);
+        histLightTimer = null;
+      }
+      if (histSyncTimer) {
+        clearTimeout(histSyncTimer);
+        histSyncTimer = null;
+      }
+    }
+    try {
+      window.addEventListener('online', () => {
+        if (repVerified) syncHistory('online');
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && repVerified) histLightCheck();
+      });
+    } catch (_) {}
+
+    /* ---- recovery: restore tombstoned orders (last 7 days) ---- */
+    let deletedListOpen = false;
+    async function histFetchDeletedOrders() {
+      const cutoff = new Date(
+        Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const response = await repAuthFetch(SB_URL +
+        '/rest/v1/orders?select=*&deleted=eq.true' +
+        '&updated_at=gte.' + encodeURIComponent(cutoff) +
+        '&order=updated_at.desc&limit=200', {}, 20000);
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const rows = await response.json();
+      return Array.isArray(rows) ? rows : [];
+    }
+    async function histRestoreOrder(row) {
+      if (!repVerified || !repSession ||
+          !repSession.access_token) return false;
+      const restored = Object.assign({}, row, {
+        deleted: false,
+        updated_at: new Date().toISOString()
+      });
+      const restoreResult = await histUpsertRows([restored]);
+      if (restoreResult.failed.length) return false;
+      const tombs = histReadTombstones();
+      delete tombs[String(row.id)];
+      histWriteTombstones(tombs);
+      const state = histReadState();
+      delete state.known[String(row.id)];
+      histWriteState(state);
+      /* Merge back into the local record immediately. */
+      const local = histRowToLocal(restored);
+      const list = (histLocalList() || []).slice();
+      const index = list.findIndex(order =>
+        String(order.id) === String(row.id));
+      if (index !== -1) list[index] = local;
+      else list.unshift(local);
+      histApplyMerged(list);
+      syncHistory('restore');
+      return true;
+    }
+    async function toggleDeletedOrders() {
+      const box = document.getElementById('synergyRepDeletedList');
+      if (!box) return;
+      if (deletedListOpen) {
+        deletedListOpen = false;
+        box.style.display = 'none';
+        return;
+      }
+      deletedListOpen = true;
+      box.style.display = 'block';
+      if (!repVerified || !repSession ||
+          !repSession.access_token) {
+        box.textContent = 'سجّل دخول المندوب أولاً.';
+        return;
+      }
+      box.textContent = '⏳ جارٍ تحميل المحذوفات…';
+      try {
+        const rows = await histFetchDeletedOrders();
+        box.innerHTML = '';
+        if (!rows.length) {
+          box.textContent =
+            'ما في طلبات محذوفة بآخر 7 أيام.';
+          return;
+        }
+        rows.forEach(row => {
+          const lines = Array.isArray(row.lines) ? row.lines : [];
+          const item = document.createElement('div');
+          item.style.cssText = 'padding:8px 10px;margin:6px 0;' +
+            'background:#0b1120;border:1px solid #334155;' +
+            'border-radius:10px;font-size:0.82rem;line-height:1.7';
+          const when = (() => {
+            try {
+              return new Date(row.created_at)
+                .toLocaleString('ar');
+            } catch (_) { return row.created_at || ''; }
+          })();
+          const label = document.createElement('div');
+          label.textContent =
+            (row.customer_name || 'زبون بدون اسم') + ' · ' +
+            when + ' · ' + lines.length + ' صنف · $' +
+            Number(row.total_usd || 0).toFixed(2);
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = '♻️ استرجاع';
+          btn.style.cssText = 'border:1.5px solid #ff7828;' +
+            'background:transparent;color:#ffb37a;' +
+            'border-radius:9px;padding:5px 14px;font:inherit;' +
+            'font-size:0.82rem;font-weight:800;cursor:pointer;' +
+            'margin-top:4px';
+          btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            btn.textContent = '⏳ عم يسترجع…';
+            const ok = await histRestoreOrder(row);
+            if (ok) {
+              item.remove();
+              if (!box.children.length) {
+                box.textContent =
+                  'ما في طلبات محذوفة بآخر 7 أيام.';
+              }
+            } else {
+              btn.disabled = false;
+              btn.textContent = '⚠️ فشل — جرّب مرة تانية';
+            }
+          });
+          item.appendChild(label);
+          item.appendChild(btn);
+          box.appendChild(item);
+        });
+      } catch (error) {
+        box.textContent =
+          '⚠️ تعذر تحميل المحذوفات: ' + error.message;
+      }
+    }
+    /* === history sync end === */
+
+    /* ================= realtime order sync =================
+       Owner: "بدي تحديث لحظي" — true instant updates, not just
+       2s polling. Raw Phoenix websocket protocol (vsn 1.0.0,
+       JSON text frames) to Supabase Realtime, no supabase-js
+       CDN (the site must keep working offline; this socket is
+       purely an online accelerator):
+       - wss://<project>.supabase.co/realtime/v1/websocket
+         ?apikey=<publishable>&vsn=1.0.0
+       - phx_join on topic realtime:public:orders with
+         config.postgres_changes [{event:'*',schema:'public',
+         table:'orders'}] and the admin JWT as access_token.
+         Realtime checks that token against RLS, so only a
+         verified catalog admin receives order rows; anon (the
+         publishable key alone) has no select policy on orders
+         and receives nothing.
+       - postgres_changes events do NOT apply the payload
+         directly: they trigger the existing incremental
+         syncHistory (debounced 300ms, changed id passed), so
+         merge/tombstone/LWW logic stays the single path.
+       - heartbeat every 25s on topic phoenix; a missed reply
+         closes the socket. Reconnect backoff 1s→30s.
+       - token refresh: session is refreshed before expiry and
+         the new JWT is pushed with an access_token event.
+       - DB prerequisite: public.orders must be in the
+         supabase_realtime publication (see
+         supabase_realtime_orders.sql). Until then joins may
+         fail / system-error and the 2s polling fallback keeps
+         working exactly as before; once the SQL is run, the
+         reconnect loop picks realtime up without a reload.
+       - only while a verified admin session exists; logout
+         leaves the channel and closes the socket. */
+    /* === realtime orders start === */
+    const RT_TOPIC = 'realtime:public:orders';
+    const RT_HEARTBEAT_MS = 25000;
+    const RT_JOIN_TIMEOUT_MS = 10000;
+    const RT_SYNC_DEBOUNCE_MS = 300;
+    function rtNextRef() {
+      rtRefSeq += 1;
+      return String(rtRefSeq);
+    }
+    function rtSend(message) {
+      if (!rtSocket || rtSocket.readyState !== 1) return false;
+      try {
+        rtSocket.send(JSON.stringify(message));
+        return true;
+      } catch (_) { return false; }
+    }
+    function rtRefreshStatus() {
+      try {
+        if (histStatusText &&
+            histStatusText.indexOf('عم يزامن') !== -1) return;
+        histSetStatus(histIdleStatus());
+      } catch (_) {}
+    }
+    function rtTriggerSync(changedId, data) {
+      if (changedId != null) {
+        rtSyncChangedIds[String(changedId)] = true;
+        /* Remember an INSERT in this debounce batch even if an
+           UPDATE follows it, so the new-order toast still fires. */
+        if (data &&
+            String(data.type || '').toUpperCase() === 'INSERT') {
+          rtSyncInsertId = String(changedId);
+        }
+      }
+      if (rtSyncTimer) clearTimeout(rtSyncTimer);
+      rtSyncTimer = setTimeout(() => {
+        rtSyncTimer = null;
+        if (!repVerified) return;
+        const ids = Object.keys(rtSyncChangedIds);
+        const insertId = rtSyncInsertId;
+        rtSyncChangedIds = {};
+        rtSyncInsertId = null;
+        try {
+          syncHistory('realtime',
+            ids.length ? { changedIds: ids } : {});
+        } catch (_) {}
+        if (ordersListOpen) {
+          try { refreshRepOrders(); } catch (_) {}
+        }
+        /* New-order toast via the existing watch poll, unless
+           this insert is our own local order echoing back. */
+        if (insertId != null) {
+          const mine = (histLocalList() || []).some(order =>
+            order && String(order.id) === insertId);
+          if (!mine) {
+            lastOrdersWatchPollAt = 0;
+            try { pollNewOrders(); } catch (_) {}
+          }
+        }
+      }, RT_SYNC_DEBOUNCE_MS);
+    }
+    function rtScheduleReconnect() {
+      if (!rtWanted || !repVerified || rtReconnectTimer) return;
+      const delay = Math.min(30000,
+        1000 * Math.pow(2, rtReconnectAttempts));
+      rtReconnectAttempts += 1;
+      rtReconnectTimer = setTimeout(() => {
+        rtReconnectTimer = null;
+        if (rtWanted && repVerified) rtConnect();
+      }, delay);
+    }
+    function rtClearSocketTimers() {
+      if (rtHeartbeatTimer) {
+        clearInterval(rtHeartbeatTimer);
+        rtHeartbeatTimer = null;
+      }
+      if (rtJoinTimer) {
+        clearTimeout(rtJoinTimer);
+        rtJoinTimer = null;
+      }
+      rtHeartbeatRef = null;
+    }
+    function rtStartHeartbeat(socket) {
+      if (rtHeartbeatTimer) clearInterval(rtHeartbeatTimer);
+      rtHeartbeatTimer = setInterval(() => {
+        if (socket !== rtSocket) return;
+        if (rtHeartbeatRef) {
+          /* No reply to the last heartbeat: dead socket. */
+          rtLastError = 'heartbeat timeout';
+          try { socket.close(); } catch (_) {}
+          return;
+        }
+        const ref = rtNextRef();
+        if (rtSend({ topic: 'phoenix', event: 'heartbeat',
+            payload: {}, ref })) {
+          rtHeartbeatRef = ref;
+        }
+      }, RT_HEARTBEAT_MS);
+    }
+    function rtOnMessage(socket, event) {
+      if (socket !== rtSocket) return;
+      let msg = null;
+      try {
+        msg = JSON.parse(
+          typeof event.data === 'string' ? event.data : '');
+      } catch (_) { return; }
+      if (!msg || typeof msg !== 'object') return;
+      const payload = msg.payload || {};
+      if (msg.event === 'phx_reply') {
+        if (msg.topic === 'phoenix') {
+          if (msg.ref === rtHeartbeatRef) {
+            rtHeartbeatRef = null;
+          }
+          return;
+        }
+        if (msg.topic === RT_TOPIC &&
+            msg.ref === rtJoinRef) {
+          if (payload.status === 'ok') {
+            rtJoined = true;
+            rtReconnectAttempts = 0;
+            rtLastError = '';
+            if (rtJoinTimer) {
+              clearTimeout(rtJoinTimer);
+              rtJoinTimer = null;
+            }
+            rtRefreshStatus();
+            /* Catch up on anything missed while disconnected. */
+            rtTriggerSync(null, null);
+          } else {
+            rtJoined = false;
+            rtLastError = 'join rejected: ' +
+              JSON.stringify(payload.response || payload)
+                .slice(0, 200);
+            rtRefreshStatus();
+            try { socket.close(); } catch (_) {}
+          }
+        }
+        return;
+      }
+      if (msg.event === 'postgres_changes' &&
+          msg.topic === RT_TOPIC) {
+        const data = payload.data || payload;
+        const record = data.record || {};
+        const oldRecord = data.old_record || {};
+        rtTriggerSync(
+          record.id != null ? record.id : oldRecord.id, data);
+        return;
+      }
+      if (msg.event === 'system' &&
+          payload.extension === 'postgres_changes' &&
+          (payload.status === 'error' ||
+            payload.status === 'timeout')) {
+        /* e.g. orders not in the realtime publication yet:
+           fall back to 2s polling and keep retrying with
+           backoff so running the SQL needs no reload. */
+        rtJoined = false;
+        rtLastError = String(payload.message || payload.status);
+        rtRefreshStatus();
+        try { socket.close(); } catch (_) {}
+        return;
+      }
+      if ((msg.event === 'phx_error' ||
+            msg.event === 'phx_close') &&
+          msg.topic === RT_TOPIC) {
+        rtJoined = false;
+        rtRefreshStatus();
+        try { socket.close(); } catch (_) {}
+      }
+    }
+    function rtConnect() {
+      if (!rtWanted || !repVerified || !repSession ||
+          !repSession.access_token) return false;
+      if (typeof WebSocket === 'undefined') return false;
+      if (rtSocket && rtSocket.readyState <= 1) return true;
+      let socket;
+      try {
+        const url = SB_URL.replace(/^https:/i, 'wss:')
+          .replace(/^http:/i, 'ws:') +
+          '/realtime/v1/websocket?apikey=' +
+          encodeURIComponent(SB_KEY) + '&vsn=1.0.0';
+        socket = new WebSocket(url);
+      } catch (error) {
+        rtLastError = error.message || String(error);
+        rtScheduleReconnect();
+        return false;
+      }
+      rtSocket = socket;
+      rtJoined = false;
+      socket.onopen = () => {
+        if (socket !== rtSocket) return;
+        rtJoinRef = rtNextRef();
+        rtSend({
+          topic: RT_TOPIC,
+          event: 'phx_join',
+          payload: {
+            config: {
+              broadcast: { ack: false, self: false },
+              presence: { key: '' },
+              postgres_changes: [{
+                event: '*', schema: 'public', table: 'orders'
+              }]
+            },
+            access_token: repSession.access_token
+          },
+          ref: rtJoinRef,
+          join_ref: rtJoinRef
+        });
+        rtLastToken = repSession.access_token;
+        if (rtJoinTimer) clearTimeout(rtJoinTimer);
+        rtJoinTimer = setTimeout(() => {
+          rtJoinTimer = null;
+          if (socket === rtSocket && !rtJoined) {
+            rtLastError = 'join timeout';
+            try { socket.close(); } catch (_) {}
+          }
+        }, RT_JOIN_TIMEOUT_MS);
+        rtStartHeartbeat(socket);
+      };
+      socket.onmessage = event => rtOnMessage(socket, event);
+      socket.onerror = () => {
+        if (socket !== rtSocket) return;
+        rtLastError = 'websocket error';
+        try { socket.close(); } catch (_) {}
+      };
+      socket.onclose = () => {
+        if (socket !== rtSocket) return;
+        rtSocket = null;
+        rtJoined = false;
+        rtJoinRef = null;
+        rtClearSocketTimers();
+        rtRefreshStatus();
+        rtScheduleReconnect();
+      };
+      return true;
+    }
+    function startRealtimeOrders() {
+      if (!repVerified || !repSession ||
+          !repSession.access_token) return false;
+      rtWanted = true;
+      rtScheduleTokenRefresh();
+      if (rtReconnectTimer) {
+        clearTimeout(rtReconnectTimer);
+        rtReconnectTimer = null;
+      }
+      return rtConnect();
+    }
+    function stopRealtimeOrders() {
+      rtWanted = false;
+      rtJoined = false;
+      if (rtReconnectTimer) {
+        clearTimeout(rtReconnectTimer);
+        rtReconnectTimer = null;
+      }
+      if (rtSyncTimer) {
+        clearTimeout(rtSyncTimer);
+        rtSyncTimer = null;
+      }
+      if (rtTokenTimer) {
+        clearTimeout(rtTokenTimer);
+        rtTokenTimer = null;
+      }
+      rtSyncChangedIds = {};
+      rtSyncInsertId = null;
+      rtClearSocketTimers();
+      const socket = rtSocket;
+      rtSocket = null;
+      rtJoinRef = null;
+      rtLastToken = '';
+      if (socket) {
+        try {
+          if (socket.readyState === 1) {
+            socket.send(JSON.stringify({
+              topic: RT_TOPIC, event: 'phx_leave',
+              payload: {}, ref: rtNextRef()
+            }));
+          }
+        } catch (_) {}
+        try { socket.close(); } catch (_) {}
+      }
+      rtRefreshStatus();
+    }
+    /* ---- access-token upkeep ---- */
+    function rtSessionExpiryMs() {
+      if (!repSession) return 0;
+      const exp = Number(repSession.expires_at || 0);
+      if (exp > 0) return exp * 1000;
+      try {
+        const part = String(repSession.access_token || '')
+          .split('.')[1];
+        const json = JSON.parse(atob(
+          part.replace(/-/g, '+').replace(/_/g, '/')));
+        return Number(json.exp || 0) * 1000;
+      } catch (_) { return 0; }
+    }
+    function rtScheduleTokenRefresh(delayOverrideMs) {
+      if (rtTokenTimer) {
+        clearTimeout(rtTokenTimer);
+        rtTokenTimer = null;
+      }
+      if (!repSession || !repSession.refresh_token) return;
+      let delay = delayOverrideMs;
+      if (delay == null) {
+        const expiry = rtSessionExpiryMs();
+        if (!expiry) return;
+        /* Refresh a minute before expiry; a restored session
+           already near/past expiry refreshes almost at once. */
+        delay = Math.max(5000, expiry - Date.now() - 60000);
+      }
+      delay = Math.min(delay, 2147483647);
+      rtTokenTimer = setTimeout(() => {
+        rtTokenTimer = null;
+        rtRefreshToken();
+      }, delay);
+    }
+    async function rtRefreshToken() {
+      if (!repVerified || !repSession) return false;
+      /* Shared single-flight refresh (auth recovery block):
+         stores rotation before verify, pushes the new JWT to
+         the channel via storeSession -> rtOnSessionStored,
+         schedules the next refresh, and expires gracefully
+         with a re-login prompt if the refresh token is dead
+         instead of leaving sync stuck on HTTP 401. */
+      const result = await refreshRepSessionOnce();
+      if (result.ok) return true;
+      if (result.error === 'network') {
+        rtScheduleTokenRefresh(30000);
+      }
+      return false;
+    }
+    function rtOnSessionStored(auth) {
+      if (!auth || !auth.access_token) return;
+      if (auth.access_token !== rtLastToken) {
+        rtLastToken = auth.access_token;
+        if (rtSocket && rtSocket.readyState === 1 &&
+            rtJoinRef) {
+          rtSend({
+            topic: RT_TOPIC,
+            event: 'access_token',
+            payload: { access_token: auth.access_token },
+            ref: rtNextRef(),
+            join_ref: rtJoinRef
+          });
+        }
+      }
+      rtScheduleTokenRefresh();
+    }
+    try {
+      window.addEventListener('online', () => {
+        if (rtWanted && repVerified && !rtJoined) {
+          startRealtimeOrders();
+        }
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden || !rtWanted || !repVerified) return;
+        /* Timers are throttled while hidden/asleep, so the
+           proactive refresh may be long overdue on wake:
+           refresh now if expiry is near/past instead of
+           letting the next sync tick hit HTTP 401 first. */
+        const expiry = rtSessionExpiryMs();
+        if (expiry && expiry - Date.now() < 60000) {
+          rtRefreshToken();
+        }
+        if (!rtJoined) startRealtimeOrders();
+      });
+    } catch (_) {}
+    /* === realtime orders end === */
+
+    /* ================= manual site/app update =================
+       Owner asked for an update button («في زر تحديث»): the
+       installed app / site normally refreshes itself online
+       (network-first shell), but phone cache can still leave an
+       old version showing. This button forces it:
+       - verified admin only (it lives in the session view);
+       - offline: toast only, nothing destructive — the cached
+         shell is exactly what keeps the site opening offline;
+       - online: toast, fetch the bare shell URLs with
+         cache:'reload' (Pages sends max-age=600; a ?v=
+         no-store probe left the bare script URL stale and
+         the SW re-cached it), unregister the service
+         worker(s) so the reload is not intercepted (the
+         next load re-registers it), delete ONLY shell
+         caches (synergy-sw-*-shell), keep the images cache
+         (synergy-sw-v1-images,
+         ~11MB of product photos) and all of localStorage
+         (catalog cache, order record, queues, session), then
+         reload with a cache-busting ?v= stamp. */
+    /* === site update start === */
+    /* Visible version stamp: derived from the build stamp
+       catalog-loader.js sets in <head> (window.__synergyBuild,
+       e.g. 'synergy-sw-v67' -> 'v67'), so the number the
+       customer sees always matches the deployed build and
+       never goes stale again (owner 2026-12-18: «وغير رقم
+       الاصدار بالموقع» — it still read 2026-12-16.20 on v65).
+       The stamp + «أحدث نسخة» pill is public (no rep tools);
+       the rep-panel button shares the same refresh core. */
+    const SITE_VERSION = (function () {
+      try {
+        const m = String(window.__synergyBuild || '')
+          .match(/v(\d+)\s*$/);
+        if (m) return 'v' + m[1];
+      } catch (_) {}
+      return 'v67';
+    })();
+    const SEEN_VERSION_KEY = 'synergy_seen_version_v1';
+    let siteUpdateInFlight = false;
+
+    function versionIsNewer(a, b) {
+      const pa = (String(a).match(/\d+/g) || []).map(Number);
+      const pb = (String(b).match(/\d+/g) || []).map(Number);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const x = pa[i] || 0, y = pb[i] || 0;
+        if (x !== y) return x > y;
+      }
+      return false;
+    }
+
+    /* Only replace the stale copy after the newest version is
+       successfully fetched. Root cause of the stuck stamp
+       (owner on .1 while .2 was live): GitHub Pages serves
+       supabase-sync.js with Cache-Control: max-age=600, and
+       the old probe fetched a cache-busted ?v= URL with
+       no-store — that proved the new version exists but left
+       the bare-URL HTTP-cache entry (the one the page's
+       script tag loads) stale for up to 10 minutes. The
+       service worker's network-first fetch(request) then
+       answered from that stale HTTP cache and re-populated
+       the shell cache with the old script, so deleting the
+       shell cache alone never helped.
+       Fix: fetch the BARE shell URLs with cache:'reload',
+       which bypasses the HTTP cache AND stores the fresh
+       response in it, so the reload's script tag and any
+       SW fetch both see the newest copy. If the sync script
+       fetch fails (net dropped, server error) keep the
+       working copy and delete nothing. */
+    async function fetchLatestVersion() {
+      if (typeof fetch !== 'function') return true;
+      let timer = null;
+      try {
+        const base = new URL(window.location.href);
+        if (!base.pathname.endsWith('/') &&
+            !base.pathname.endsWith('.html')) {
+          base.pathname += '/';
+        }
+        const opts = { cache: 'reload' };
+        if (typeof AbortController === 'function') {
+          const ctrl = new AbortController();
+          opts.signal = ctrl.signal;
+          timer = setTimeout(() => ctrl.abort(), 8000);
+        }
+        const scriptUrl =
+          new URL('supabase-sync.js', base.href);
+        const resp = await fetch(scriptUrl.href, opts);
+        if (!resp || !resp.ok) return false;
+        /* Best-effort: refresh the HTTP cache for the rest
+           of the shell too (exact bare URLs the SW install
+           and the page request). Failures here must not
+           block the refresh — the script already landed. */
+        const shellPaths = ['./', 'index.html',
+          'supabase-config.js', 'manifest.webmanifest'];
+        await Promise.all(shellPaths.map(path =>
+          fetch(new URL(path, base.href).href,
+            { cache: 'reload' }).catch(() => null)));
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    function setUpdateButtonsDisabled(disabled) {
+      ['synergyRepUpdate', 'synergyVersionStamp']
+        .forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.disabled = disabled;
+        });
+    }
+
+    async function performSiteUpdate(isPublic) {
+      if (siteUpdateInFlight) return false;
+      if (navigator.onLine === false) {
+        if (isPublic) {
+          repToast('📴 ما في نت، ضلّت النسخة الحالية شغالة');
+        } else {
+          repToast('📴 ما في نت، التحديث بيصير بس يرجع النت');
+          repStatus('📴 ما في نت، التحديث بيصير بس يرجع النت',
+            true);
+        }
+        return false;
+      }
+      siteUpdateInFlight = true;
+      setUpdateButtonsDisabled(true);
+      repToast('⏳ عم يحدّث…');
+      if (!isPublic) repStatus('⏳ عم يحدّث…');
+      const fetched = await fetchLatestVersion();
+      if (!fetched) {
+        siteUpdateInFlight = false;
+        setUpdateButtonsDisabled(false);
+        repToast('⚠️ ما وصلت النسخة الجديدة، ' +
+          'ضلّت النسخة الحالية شغالة');
+        if (!isPublic) {
+          repStatus('⚠️ ما وصلت النسخة الجديدة، ' +
+            'ضلّت النسخة الحالية شغالة', true);
+        }
+        return false;
+      }
+      try {
+        /* Unregister the service worker(s) so the reload
+           navigation is not intercepted by a worker whose
+           network-first fetch can still answer from a stale
+           HTTP cache / shell. Offline is not lost: the
+           offlineSite block re-registers ./sw.js on every
+           load, and the fresh SW install re-caches the shell
+           (from the just-refreshed HTTP cache) while the
+           images cache below is kept. */
+        if ('serviceWorker' in navigator) {
+          const sw = navigator.serviceWorker;
+          let registrations = [];
+          if (typeof sw.getRegistrations === 'function') {
+            registrations = await sw.getRegistrations();
+          } else if (typeof sw.getRegistration ===
+              'function') {
+            const registration = await sw.getRegistration();
+            if (registration) registrations = [registration];
+          }
+          await Promise.all(registrations.map(registration =>
+            registration.unregister().catch(() => false)));
+        }
+      } catch (_) { /* unregister failure must not block the
+                       shell refresh + reload below; the HTTP
+                       cache is already fresh either way */ }
+      try {
+        if (window.caches) {
+          const names = await caches.keys();
+          await Promise.all(names
+            .filter(name => /^synergy-sw-.*-shell$/.test(name))
+            .map(name => caches.delete(name)));
+        }
+      } catch (_) {}
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('v', String(Date.now()));
+        window.location.href = url.href;
+      } catch (_) {
+        window.location.reload();
+      }
+      return true;
+    }
+
+    async function updateSiteApp() {
+      if (!repVerified) {
+        repStatus('سجّل دخول المندوب أولاً.', true);
+        return false;
+      }
+      return performSiteUpdate(false);
+    }
+
+    /* Public one-tap refresh beside the version stamp. Same
+       core, no login, exposes no rep tools; cart, login,
+       orders and local edits live in localStorage/session
+       storage, which this never touches. */
+    async function refreshToLatest() {
+      return performSiteUpdate(true);
+    }
+
+    function initVersionStamp() {
+      if (!document.body ||
+          document.getElementById('synergyVersionStamp')) return;
+      const style = document.createElement('style');
+      style.id = 'synergyVersionStyles';
+      style.textContent =
+        /* Owner 2026-12-13: stamp looked ugly — keep it a tiny,
+           quiet corner label; tap still fetches the latest. */
+        '#synergyVersionStamp{position:static;' +
+        'direction:rtl;display:inline-flex;vertical-align:middle;' +
+        'margin-inline-start:8px;' +
+        'align-items:center;gap:5px;min-height:22px;' +
+        'padding:2px 8px;border-radius:999px;border:0;' +
+        'background:rgba(15,23,42,0.35);color:rgba(203,213,225,0.75);' +
+        'font:inherit;font-size:0.62rem;font-weight:600;' +
+        'cursor:pointer;opacity:0.75}' +
+        '#synergyVersionStamp b{color:rgba(253,186,116,0.9);font-weight:800}' +
+        '#synergyVersionStamp:disabled{opacity:0.6;cursor:wait}';
+      document.head.appendChild(style);
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.id = 'synergyVersionStamp';
+      pill.title = 'تحديث الموقع لأحدث نسخة';
+      pill.setAttribute('aria-label',
+        'الإصدار ' + SITE_VERSION + ' — تحديث لأحدث نسخة');
+      const label = document.createElement('span');
+      label.textContent = 'الإصدار ' + SITE_VERSION;
+      const action = document.createElement('b');
+      action.id = 'synergyVersionRefreshLabel';
+      action.textContent = '🔄 تحديث';
+      pill.appendChild(label);
+      pill.appendChild(action);
+      /* The whole pill is the tap target. */
+      pill.addEventListener('click', () => { refreshToLatest(); });
+      /* Owner 2026-12-13: «حكو فوق ناح الاسم» — beside the brand
+         name in the header, not floating over the catalog. */
+      const brandTitle = document.querySelector('.brand-title');
+      if (brandTitle && brandTitle.parentNode) {
+        brandTitle.parentNode.insertBefore(pill, brandTitle.nextSibling);
+      } else {
+        pill.style.position = 'fixed';
+        pill.style.left = '10px';
+        pill.style.bottom = '86px';
+        pill.style.zIndex = '94';
+        document.body.appendChild(pill);
+      }
+
+      /* After a refresh lands on a newer version, say so once.
+         First sight of the stamp just records the version. */
+      try {
+        const seen = window.localStorage
+          .getItem(SEEN_VERSION_KEY);
+        if (seen && versionIsNewer(SITE_VERSION, seen)) {
+          setTimeout(() => {
+            repToast('✅ صرت على أحدث نسخة ' +
+              '(الإصدار ' + SITE_VERSION + ')');
+          }, 1200);
+        }
+        if (seen !== SITE_VERSION) {
+          window.localStorage
+            .setItem(SEEN_VERSION_KEY, SITE_VERSION);
+        }
+      } catch (_) {}
+    }
+    /* === site update end === */
+
+    function initRepUI() {
+      if (document.getElementById('synergyRepBtn')) return;
+      const style = document.createElement('style');
+      style.id = 'synergyRepStyles';
+      style.textContent = `
+        #synergyRepBtn{white-space:nowrap;border-color:rgba(255,120,40,0.55) !important}
+        #synergyRepOverlay{z-index:10000}
+        #synergyRepPanel{width:min(360px,calc(100vw - 24px));background:linear-gradient(160deg,#0f172a,#1e293b);color:#f8fafc;border:1px solid rgba(255,120,40,0.45);border-radius:18px;padding:20px 18px;direction:rtl;font-family:inherit;box-shadow:0 18px 50px rgba(0,0,0,0.5)}
+        #synergyRepPanel h2{font-size:1.05rem;font-weight:900;margin:0 0 4px}
+        #synergyRepPanel p{font-size:0.8rem;color:#cbd5e1;line-height:1.6;margin:0 0 12px}
+        #synergyRepPanel label{display:block;font-size:0.78rem;font-weight:800;color:#fdba74;margin:10px 0 4px}
+        #synergyRepPanel input{box-sizing:border-box;width:100%;min-height:48px;padding:11px 12px;border-radius:11px;border:1.5px solid #334155;background:#0b1120;color:#f8fafc;font-size:1rem;direction:ltr;text-align:left;outline:none}
+        #synergyRepPanel input:focus{border-color:#ff7828}
+        .synergy-rep-primary{box-sizing:border-box;width:100%;min-height:50px;margin-top:16px;border:0;border-radius:12px;background:linear-gradient(135deg,#ff7828,#ea580c);color:#fff;font:inherit;font-size:0.95rem;font-weight:900;cursor:pointer}
+        .synergy-rep-primary:disabled{opacity:0.6;cursor:wait}
+        .synergy-rep-ghost{box-sizing:border-box;width:100%;min-height:46px;margin-top:9px;border-radius:12px;border:1.5px solid #334155;background:transparent;color:#e2e8f0;font:inherit;font-size:0.88rem;font-weight:800;cursor:pointer}
+        #synergyRepStatus{min-height:1.4em;font-size:0.82rem;font-weight:700;line-height:1.6;margin-top:12px}
+        #synergyRepWho{font-size:0.85rem;font-weight:800;color:#a7f3d0;word-break:break-all}
+        #synergyRepPanel .synergy-rep-remember{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:0.85rem;font-weight:800;color:#e2e8f0;cursor:pointer}
+        #synergyRepPanel .synergy-rep-remember input{width:20px;min-height:20px;accent-color:#ff7828}
+        .synergy-name-size{margin-top:14px;border:1.5px solid #334155;border-radius:12px;padding:10px 12px}
+        .synergy-name-size-head{display:flex;justify-content:space-between;align-items:center;font-size:0.85rem;font-weight:900}
+        .synergy-name-size-head span{color:#fdba74}
+        .synergy-name-size-row{display:flex;align-items:center;gap:8px;margin-top:8px;direction:ltr}
+        .synergy-name-size-row button{width:44px;height:44px;flex:0 0 44px;border:0;border-radius:10px;background:#334155;color:#fff;font:inherit;font-size:1.2rem;font-weight:900;cursor:pointer}
+        .synergy-name-size-row input{flex:1;min-height:44px;accent-color:#ff7828;padding:0;border:0;background:transparent}
+        .synergy-name-size-preview{margin-top:6px;font-weight:800;line-height:1.35}
+      `;
+      document.head.appendChild(style);
+
+      repButton = document.createElement('button');
+      repButton.type = 'button';
+      repButton.id = 'synergyRepBtn';
+      repButton.className = 'btn-header';
+      repButton.textContent = '🔐 دخول المندوب';
+      repButton.title = 'دخول المندوب / الإدارة';
+      /* Owner 2026-12-13: «ما بدي ياها» — no menu on tap. A tap
+         toggles customer/rep mode directly (like the old file);
+         a long-press still opens the panel for the order record,
+         offline copy, recovery and logout. Logged-out tap opens
+         the login panel as before. */
+      let repLongPressTimer = null;
+      let repLongPressFired = false;
+      const repPressStart = () => {
+        repLongPressFired = false;
+        if (!repLoggedIn()) return;
+        repLongPressTimer = setTimeout(() => {
+          repLongPressFired = true;
+          openRepPanel();
+        }, 600);
+      };
+      const repPressEnd = () => {
+        if (repLongPressTimer) clearTimeout(repLongPressTimer);
+        repLongPressTimer = null;
+      };
+      repButton.addEventListener('pointerdown', repPressStart);
+      repButton.addEventListener('pointerup', repPressEnd);
+      repButton.addEventListener('pointerleave', repPressEnd);
+      repButton.addEventListener('contextmenu', event => {
+        if (repLoggedIn()) event.preventDefault();
+      });
+      repButton.addEventListener('click', () => {
+        if (repLongPressFired) { repLongPressFired = false; return; }
+        if (!repLoggedIn()) { openRepPanel(); return; }
+        setRepMode(!repModeActive);
+        try {
+          if (typeof showToast === 'function') {
+            showToast(repModeActive
+              ? '🧑‍💼 وضع المندوب مفعّل'
+              : '👁️ وضع الزبون');
+          }
+        } catch (_) {}
+      });
+      const headerActions = document.querySelector('.header-actions');
+      if (headerActions) headerActions.appendChild(repButton);
+      else document.body.appendChild(repButton);
+
+      repOverlay = document.createElement('div');
+      repOverlay.id = 'synergyRepOverlay';
+      repOverlay.className = 'modal-overlay';
+      repOverlay.innerHTML =
+        '<section id="synergyRepPanel" role="dialog" aria-modal="true" ' +
+        'aria-label="دخول المندوب">' +
+        '<h2>🔐 دخول المندوب</h2>' +
+        '<p>سجّل بنفس بريد وكلمة مرور الإدارة، وبيتفعّل وضع ' +
+        'المندوب بنفس هالصفحة بأدوات التعديل.</p>' +
+        '<div id="synergyRepLoginView">' +
+        '<form id="synergyRepForm">' +
+        '<label for="synergyRepEmail">البريد الإلكتروني</label>' +
+        '<input id="synergyRepEmail" type="email" ' +
+        'autocomplete="username" inputmode="email" required>' +
+        '<label for="synergyRepPassword">كلمة المرور</label>' +
+        '<input id="synergyRepPassword" type="password" ' +
+        'autocomplete="current-password" required>' +
+        '<label class="synergy-rep-remember">' +
+        '<input id="synergyRepRemember" type="checkbox" checked>' +
+        'تذكّر هالجهاز</label>' +
+        '<button type="submit" class="synergy-rep-primary" ' +
+        'id="synergyRepSubmit">تسجيل الدخول وتفعيل وضع المندوب</button>' +
+        '</form></div>' +
+        '<div id="synergyRepSessionView" style="display:none">' +
+        '<div id="synergyRepWho"></div>' +
+        '<button type="button" class="synergy-rep-primary" ' +
+        'id="synergyRepToggle">🧑‍💼 تفعيل وضع المندوب</button>' +
+        '<div class="synergy-name-size">' +
+        '<div class="synergy-name-size-head">🔤 حجم اسم المادة' +
+        '<span id="synergyNameSizeVal"></span></div>' +
+        '<div class="synergy-name-size-row">' +
+        '<button type="button" id="synergyNameMinus" aria-label="تصغير">−</button>' +
+        '<input type="range" id="synergyNameRange" min="0.60" max="1.10" step="0.01" aria-label="حجم اسم المادة">' +
+        '<button type="button" id="synergyNamePlus" aria-label="تكبير">+</button></div>' +
+        '<div class="synergy-name-size-preview card-title">مثال: اسم المادة هيك بيطلع</div>' +
+        '<button type="button" class="synergy-rep-ghost" id="synergyNameReset">↩️ الحجم الافتراضي</button>' +
+        '</div>' +
+        '<button type="button" class="synergy-rep-ghost" ' +
+        'id="synergyRepPublish">⬆️ نشر التعديلات على الموقع</button>' +
+        '<button type="button" class="synergy-rep-ghost" ' +
+        'id="synergyRepOffline">⬇️ نسخة أوفلاين</button>' +
+        '<button type="button" class="synergy-rep-ghost" ' +
+        'id="synergyRepOrders">📚 سجل الطلبات</button>' +
+        '<div id="synergyRepHistSyncStatus" ' +
+        'style="font-size:0.78rem;font-weight:800;color:#94a3b8;' +
+        'margin-top:8px;text-align:right"></div>' +
+        '<div id="synergyRepOrdersList" ' +
+        'style="display:none;max-height:300px;overflow:auto;' +
+        'margin-top:10px;text-align:right"></div>' +
+        '<button type="button" class="synergy-rep-ghost" ' +
+        'id="synergyRepDeleted">♻️ استرجاع المحذوفات</button>' +
+        '<div id="synergyRepDeletedList" ' +
+        'style="display:none;max-height:300px;overflow:auto;' +
+        'margin-top:10px;text-align:right"></div>' +
+        '<button type="button" class="synergy-rep-ghost" ' +
+        'id="synergyRepUpdate">🔄 تحديث الموقع/التطبيق</button>' +
+        '<button type="button" class="synergy-rep-ghost" ' +
+        'id="synergyRepOpen">🛠️ فتح محرر الإدارة</button>' +
+        '<button type="button" class="synergy-rep-ghost" ' +
+        'id="synergyRepLogout">تسجيل خروج</button>' +
+        '</div>' +
+        '<div id="synergyRepStatus" role="status" ' +
+        'aria-live="polite"></div>' +
+        '<button type="button" class="synergy-rep-ghost" ' +
+        'id="synergyRepClose">إغلاق</button>' +
+        '</section>';
+      document.body.appendChild(repOverlay);
+
+      repOverlay.addEventListener('click', event => {
+        if (event.target === repOverlay) closeRepPanel();
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') closeRepPanel();
+      });
+      document.getElementById('synergyRepClose')
+        .addEventListener('click', closeRepPanel);
+      document.getElementById('synergyRepToggle')
+        .addEventListener('click', () => {
+          setRepMode(!repModeActive);
+          repStatus(repModeActive
+            ? '🧑‍💼 وضع المندوب مفعّل — أدوات التعديل ظاهرة.'
+            : '👁️ عم تعرض وضع الزبون. جلستك لسا مسجلة.');
+          if (repModeActive) closeRepPanel();
+        });
+      (function wireNameSize() {
+        const range = document.getElementById('synergyNameRange');
+        const valEl = document.getElementById('synergyNameSizeVal');
+        const show = v => { range.value = v; valEl.textContent = Math.round(v / 0.86 * 100) + '%'; };
+        show(window.__synergyNameSize.get());
+        range.addEventListener('input', () => show(window.__synergyNameSize.set(parseFloat(range.value))));
+        document.getElementById('synergyNameMinus').addEventListener('click', () => show(window.__synergyNameSize.set(window.__synergyNameSize.get() - 0.02)));
+        document.getElementById('synergyNamePlus').addEventListener('click', () => show(window.__synergyNameSize.set(window.__synergyNameSize.get() + 0.02)));
+        document.getElementById('synergyNameReset').addEventListener('click', () => show(window.__synergyNameSize.set(0.86)));
+      })();
+      document.getElementById('synergyRepPublish')
+        .addEventListener('click', async () => {
+          if (!repVerified) {
+            repStatus('سجّل دخول المندوب أولاً.', true);
+            return;
+          }
+          const btn = document.getElementById('synergyRepPublish');
+          btn.disabled = true;
+          const snap = catalogSnapshot();
+          try {
+            const ok = await publishCatalogFromPage(
+              message => repStatus(message));
+            if (ok && snap) {
+              baselineCatalogText = snap.text;
+              const pending = readPublishPending();
+              if (pending && pending.hash === snap.hash) {
+                clearPublishPending();
+              }
+            }
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      document.getElementById('synergyRepOffline')
+        .addEventListener('click', () => { generateOfflineCopy(); });
+      document.getElementById('synergyRepOrders')
+        .addEventListener('click', () => { toggleRepOrders(); });
+      document.getElementById('synergyRepDeleted')
+        .addEventListener('click', () => {
+          toggleDeletedOrders();
+        });
+      document.getElementById('synergyRepUpdate')
+        .addEventListener('click', () => { updateSiteApp(); });
+      document.getElementById('synergyRepOpen')
+        .addEventListener('click', goToRepEditor);
+      document.getElementById('synergyRepLogout')
+        .addEventListener('click', () => { repLogout(); });
+      document.getElementById('synergyRepForm')
+        .addEventListener('submit', async event => {
+          event.preventDefault();
+          const email = document.getElementById('synergyRepEmail');
+          const password =
+            document.getElementById('synergyRepPassword');
+          const submit = document.getElementById('synergyRepSubmit');
+          submit.disabled = true;
+          submit.textContent = 'جارٍ التحقق...';
+          repStatus('جارٍ التحقق من الحساب وصلاحية المندوب...');
+          try {
+            const remember =
+              document.getElementById('synergyRepRemember');
+            await attemptRepLogin(email.value, password.value,
+              !remember || remember.checked);
+            password.value = '';
+            repStatus('تم الدخول ✅ وضع المندوب مفعّل بنفس الصفحة.');
+            submit.disabled = false;
+            submit.textContent =
+              'تسجيل الدخول وتفعيل وضع المندوب';
+            closeRepPanel();
+            try {
+              if (typeof showToast === 'function') {
+                showToast('🧑‍💼 وضع المندوب مفعّل');
+              }
+            } catch (_) {}
+          } catch (error) {
+            password.value = '';
+            repStatus('تعذر الدخول: ' + error.message, true);
+            submit.disabled = false;
+            submit.textContent =
+              'تسجيل الدخول وتفعيل وضع المندوب';
+          }
+        });
+      updateRepUI();
+    }
+
+    window.__synergyRepLogin = {
+      attemptLogin: attemptRepLogin,
+      restoreSession: restoreRepSession,
+      logout: repLogout,
+      goToEditor: goToRepEditor,
+      setRepMode,
+      isRepMode: () => repModeActive,
+      publish: () => repVerified
+        ? publishCatalogFromPage(message => repStatus(message))
+        : Promise.resolve(false),
+      isLoggedIn: () => repLoggedIn(),
+      rememberDevice: () => repRememberDevice,
+      openPanel: openRepPanel,
+      closePanel: closeRepPanel,
+      generateOffline: generateOfflineCopy,
+      scheduleAutoPublish,
+      autoPublishNow: () => runAutoPublish(false),
+      attemptPendingPublish,
+      isPublishPending: () => !!readPublishPending(),
+      installCatalogHooks,
+      refreshOrders: refreshRepOrders,
+      pollNewOrders,
+      startOrderWatch,
+      stopOrderWatch,
+      ordersWatchActive: () => Boolean(ordersWatchTimer),
+      ordersAutoRefreshActive: () => Boolean(ordersRefreshTimer),
+      syncHistory,
+      scheduleHistorySync,
+      installHistoryHooks,
+      markExplicitDelete: histMarkExplicitDelete,
+      fetchDeletedOrders: histFetchDeletedOrders,
+      restoreOrder: histRestoreOrder,
+      toggleDeletedOrders,
+      historySyncStatus: () => histStatusText,
+      historyPendingCount: histPendingCount,
+      startRealtimeOrders,
+      stopRealtimeOrders,
+      updateSiteApp,
+      refreshToLatest,
+      siteVersion: SITE_VERSION,
+      realtimeStatus: () => ({
+        joined: rtJoined,
+        connected: Boolean(rtSocket &&
+          rtSocket.readyState === 1),
+        wanted: rtWanted,
+        attempts: rtReconnectAttempts,
+        lastError: rtLastError
+      })
+    };
+
+    try { initRepUI(); } catch (_) { /* never break the storefront */ }
+    try { initVersionStamp(); } catch (_) {}
+    try { installCatalogHooks(); } catch (_) {}
+    try { installHistoryHooks(); } catch (_) {}
+    if (!catalogHookInstalled) {
+      /* Page script may define saveProductsList after us in some
+         builds; retry briefly, then give up silently (manual
+         publish still works). */
+      try {
+        let hookTries = 0;
+        const hookTimer = setInterval(() => {
+          hookTries++;
+          try { installCatalogHooks(); } catch (_) {}
+          if (catalogHookInstalled || hookTries > 20) {
+            clearInterval(hookTimer);
+          }
+        }, 500);
+      } catch (_) {}
+    }
+    try {
+      window.addEventListener('online', () => {
+        if (!repVerified) {
+          /* Net is back: verify/refresh the remembered session
+             (expired access token -> refresh token), which then
+             publishes any offline edits. Only prompt for login
+             when no session is stored at all. */
+          if (readStoredSession()) {
+            restoreRepSession().catch(() => {});
+          } else if (readPublishPending()) {
+            repToast('⚠️ عندك تعديلات ما اننشرت — سجّل دخول ' +
+              'المندوب لتننشر');
+          }
+          return;
+        }
+        attemptPendingPublish();
+      });
+    } catch (_) {}
+    if (readPublishPending()) {
+      setTimeout(() => {
+        if (!repVerified) {
+          repToast('⚠️ عندك تعديلات ما اننشرت — سجّل دخول ' +
+            'المندوب لتننشر');
+        }
+      }, 1500);
+    }
+    restoreRepSession().catch(() => {});
+  })();
+  /* === rep login end === */
+
+  /* ================= offline site (service worker) =================
+     Owner wants the site itself to open offline and sync when the
+     net returns. sw.js + manifest.webmanifest + icons ship inside
+     admin-panel-package.zip, which the Pages workflow unzips into
+     the site root (verified in .github/workflows/pages.yml), so
+     ./sw.js is same-origin with scope ./. Registration failures
+     (old browser, file://, missing file before first deploy) are
+     silent — the site works exactly as before online. */
+  /* === offline site start === */
+  (function offlineSite() {
+    const READY_KEY = 'synergy_offline_ready_v1';
+    const CATALOG_CACHE_KEY = 'synergy_cloud_catalog_cache_v1';
+    let lastState = null;
+    let prefetchRunning = false;
+    let prefetchDoneHash = '';
+    let statusEl = null;
+    let barEl = null;
+    let chipEl = null;
+
+    try {
+      if (!document.querySelector('link[rel="manifest"]')) {
+        const link = document.createElement('link');
+        link.rel = 'manifest';
+        link.href = './manifest.webmanifest';
+        document.head.appendChild(link);
+      }
+      if (!document.querySelector('meta[name="theme-color"]')) {
+        const meta = document.createElement('meta');
+        meta.name = 'theme-color';
+        meta.content = '#0f172a';
+        document.head.appendChild(meta);
+      }
+    } catch (_) {}
+    try {
+      if ('serviceWorker' in navigator &&
+          /^https?:$/.test(window.location.protocol)) {
+        /* Installed app must not stay on an old version while
+           the website shows the new one (owner report
+           2026-12-15). Three pieces:
+           1. updateViaCache:'none' — the sw.js update check
+              never answers from the HTTP cache (Pages sends
+              max-age=600, which delayed updates).
+           2. registration.update() on load only.
+           3. NO reload when a new worker takes control
+              (owner 2026-12-17: «حتى بدون مواد ما بدي
+              أحدث»): the open page is never reloaded
+              automatically, empty cart or not. */
+        /* NO controllerchange reload (owner 2026-12-17:
+           «حتى بدون مواد ما بدي أحدث»): a new worker taking
+           control never reloads this open page. The new shell
+           applies on the next manual open / manual update. */
+        navigator.serviceWorker
+          .register('./sw.js',
+            { scope: './', updateViaCache: 'none' })
+          .then(registration => {
+            const checkForUpdate = () => {
+              registration.update().catch(() => {});
+            };
+            checkForUpdate();
+            /* No visibility/hourly update checks (owner
+               2026-12-17: no auto-update at all while open). */
+          })
+          .catch(() => { /* offline is an enhancement, never fatal */ });
+      }
+      /* Ask the browser to keep our caches (downloaded images)
+         instead of evicting them under storage pressure. */
+      if (navigator.storage && navigator.storage.persist) {
+        navigator.storage.persist().catch(() => {});
+      }
+    } catch (_) {}
+
+    function toast(message) {
+      try {
+        if (typeof showToast === 'function') showToast(message);
+      } catch (_) {}
+    }
+    function storeGet(key) {
+      try { return window.localStorage.getItem(key); }
+      catch (_) { return null; }
+    }
+    function storeSet(key, value) {
+      try { window.localStorage.setItem(key, value); } catch (_) {}
+    }
+
+    /* --- readiness inputs --- */
+    function collectImageUrls() {
+      const urls = new Set();
+      try {
+        if (typeof currentProducts === 'undefined' ||
+            !Array.isArray(currentProducts)) return [];
+        const add = value => {
+          if (typeof value !== 'string' || !value ||
+              value.startsWith('data:')) return;
+          try {
+            urls.add(new URL(value, window.location.href).href);
+          } catch (_) {}
+        };
+        currentProducts.forEach(p => {
+          if (!p) return;
+          add(p.image);
+          if (p.flavorImages) {
+            Object.values(p.flavorImages).forEach(add);
+          }
+        });
+      } catch (_) {}
+      return [...urls];
+    }
+    function hashUrls(urls) {
+      let h = 5381;
+      const text = urls.slice().sort().join('\n');
+      for (let i = 0; i < text.length; i++) {
+        h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+      }
+      return urls.length + ':' + h.toString(36);
+    }
+    function catalogCached() {
+      try {
+        const parsed = JSON.parse(
+          storeGet(CATALOG_CACHE_KEY) || 'null');
+        if (!parsed || !Array.isArray(parsed.products) ||
+            !parsed.products.length) return false;
+        const priced = parsed.products.filter(p => p &&
+          (Number(p.unitPriceUSD) > 0 || Number(p.priceUSD) > 0 ||
+           Number(p.boxPriceUSD) > 0)).length;
+        return priced >= Math.ceil(parsed.products.length * 0.9);
+      } catch (_) { return false; }
+    }
+    /* URL set of the SW cache whose name ends with suffix
+       (version-agnostic: synergy-sw-v1-shell / -images today).
+       keys() is one batched read — no per-image match loop. */
+    async function cacheUrlSet(suffix) {
+      const set = new Set();
+      try {
+        if (!window.caches) return set;
+        const names = await caches.keys();
+        const name = names.find(n => n.endsWith(suffix));
+        if (!name) return set;
+        const cache = await caches.open(name);
+        const requests = await cache.keys();
+        requests.forEach(req => {
+          try {
+            const u = new URL(req.url);
+            set.add(u.origin + u.pathname);
+          } catch (_) { set.add(req.url); }
+        });
+      } catch (_) {}
+      return set;
+    }
+    function stripSearch(url) {
+      try {
+        const u = new URL(url);
+        return u.origin + u.pathname;
+      } catch (_) { return url; }
+    }
+    async function swActive() {
+      try {
+        if (!('serviceWorker' in navigator)) return false;
+        if (navigator.serviceWorker.controller) return true;
+        const reg = await navigator.serviceWorker.getRegistration();
+        return !!(reg && reg.active);
+      } catch (_) { return false; }
+    }
+
+    /* --- UI: rep-panel status + offline chip --- */
+    function ensureUi() {
+      try {
+        if (!document.getElementById('synergyOfflineStyles')) {
+          const style = document.createElement('style');
+          style.id = 'synergyOfflineStyles';
+          style.textContent =
+            '#synergyOfflineStatus{margin-top:12px;font-size:0.82rem;' +
+            'font-weight:800;line-height:1.6;color:#e2e8f0}' +
+            '#synergyOfflineBarWrap{height:6px;border-radius:99px;' +
+            'background:#1e293b;margin-top:6px;overflow:hidden}' +
+            '#synergyOfflineBar{height:100%;width:0%;' +
+            'border-radius:99px;background:linear-gradient(90deg,' +
+            '#ff7828,#22c55e);transition:width 0.4s}' +
+            '#synergyOfflineChip{position:fixed;left:12px;' +
+            'bottom:calc(84px + env(safe-area-inset-bottom,0px));' +
+            'z-index:9000;background:rgba(15,23,42,0.92);' +
+            'color:#fdba74;border:1px solid rgba(255,120,40,0.55);' +
+            'border-radius:99px;padding:6px 12px;font-size:0.78rem;' +
+            'font-weight:900;pointer-events:none;display:none!important}';
+          document.head.appendChild(style);
+        }
+        const panel = document.getElementById('synergyRepPanel');
+        if (panel && !statusEl) {
+          statusEl = document.createElement('div');
+          statusEl.id = 'synergyOfflineStatus';
+          statusEl.setAttribute('role', 'status');
+          statusEl.setAttribute('aria-live', 'polite');
+          const text = document.createElement('div');
+          text.id = 'synergyOfflineStatusText';
+          const wrap = document.createElement('div');
+          wrap.id = 'synergyOfflineBarWrap';
+          barEl = document.createElement('div');
+          barEl.id = 'synergyOfflineBar';
+          wrap.appendChild(barEl);
+          statusEl.appendChild(text);
+          statusEl.appendChild(wrap);
+          const status = document.getElementById('synergyRepStatus');
+          if (status && status.parentNode === panel) {
+            panel.insertBefore(statusEl, status);
+          } else {
+            panel.appendChild(statusEl);
+          }
+        }
+        if (!chipEl && document.body) {
+          chipEl = document.createElement('div');
+          chipEl.id = 'synergyOfflineChip';
+          chipEl.textContent = '📴 وضع أوفلاين';
+          document.body.appendChild(chipEl);
+        }
+      } catch (_) {}
+    }
+    function render(state, progress) {
+      ensureUi();
+      try {
+        if (chipEl) {
+          const installed = window.matchMedia &&
+            window.matchMedia('(display-mode: standalone)').matches;
+          const rep = window.__synergyRepLogin &&
+            window.__synergyRepLogin.isLoggedIn();
+          if (!navigator.onLine) {
+            chipEl.textContent = state && state.ready
+              ? '📴 أوفلاين — جاهز ✅' : '📴 وضع أوفلاين';
+            chipEl.style.display = 'block';
+          } else if ((installed || rep) && progress && progress.total) {
+            chipEl.textContent = '⏳ عم ينزّل للأوفلاين… الصور ' +
+              progress.done + '/' + progress.total;
+            chipEl.style.display = 'block';
+          } else if ((installed || rep) && state && state.ready) {
+            chipEl.textContent = '📴 الأوفلاين: جاهز ✅ (الصور ' +
+              state.imagesCached + '/' + state.imagesTotal + ')';
+            chipEl.style.display = 'block';
+          } else if ((installed || rep) && state && state.imagesTotal) {
+            chipEl.textContent = '⏳ عم ينزّل للأوفلاين… الصور ' +
+              state.imagesCached + '/' + state.imagesTotal;
+            chipEl.style.display = 'block';
+          } else {
+            chipEl.style.display = 'none';
+          }
+        }
+        if (!statusEl) return;
+        const text = document.getElementById(
+          'synergyOfflineStatusText');
+        if (!text) return;
+        let label;
+        let pct = 0;
+        if (progress && progress.total) {
+          label = '⏳ عم ينزّل للأوفلاين… الصور ' +
+            progress.done + '/' + progress.total;
+          pct = Math.round(progress.done / progress.total * 100);
+        } else if (!state || !state.supported || !state.swActive) {
+          label = '📴 الأوفلاين لسا ما جهز — افتح الموقع ' +
+            'أونلاين واستنى شوي';
+        } else if (state.ready) {
+          label = '📴 الأوفلاين: جاهز ✅ (الصور ' +
+            state.imagesCached + '/' + state.imagesTotal + ')';
+          pct = 100;
+        } else if (state.imagesTotal) {
+          label = '⏳ عم ينزّل للأوفلاين… الصور ' +
+            state.imagesCached + '/' + state.imagesTotal;
+          pct = Math.round(
+            state.imagesCached / state.imagesTotal * 100);
+        } else {
+          label = '📴 الأوفلاين لسا ما جهز — افتح الموقع ' +
+            'أونلاين واستنى شوي';
+        }
+        text.textContent = label;
+        if (barEl) barEl.style.width = pct + '%';
+      } catch (_) {}
+    }
+
+    /* Fully ready = SW active/controlling + shell cached +
+       catalog in localStorage cache + every current catalog
+       image in the SW image cache. Toasts once per image-set
+       hash, so a catalog change re-confirms after re-download. */
+    async function checkReadiness() {
+      const supported = !!('serviceWorker' in navigator &&
+        window.caches && /^https?:$/.test(window.location.protocol));
+      const urls = collectImageUrls();
+      const state = {
+        supported,
+        swActive: false,
+        shell: false,
+        catalog: catalogCached(),
+        imagesCached: 0,
+        imagesTotal: urls.length,
+        ready: false,
+        hash: hashUrls(urls)
+      };
+      if (supported) {
+        state.swActive = await swActive();
+        const shellSet = await cacheUrlSet('-shell');
+        try {
+          const root = new URL('./', window.location.href);
+          state.shell = (shellSet.has(root.origin + root.pathname) ||
+            shellSet.has(root.origin + root.pathname + 'index.html')) &&
+            shellSet.has(root.origin + root.pathname + 'supabase-sync.js');
+        } catch (_) {}
+        if (urls.length) {
+          const imageSet = await cacheUrlSet('-images');
+          state.imagesCached = urls.filter(
+            u => imageSet.has(stripSearch(u))).length;
+        }
+      }
+      state.ready = !!(state.supported && state.swActive &&
+        state.shell && state.catalog && state.imagesTotal &&
+        state.imagesCached >= state.imagesTotal);
+      lastState = state;
+      if (!prefetchRunning) render(state);
+      if (state.ready && storeGet(READY_KEY) !== state.hash) {
+        storeSet(READY_KEY, state.hash);
+        toast('✅ اكتمل التنزيل — الموقع جاهز يشتغل بدون نت');
+      }
+      return state;
+    }
+
+    /* Background image prefetch so the whole catalog is available
+       offline, not only images already viewed. ~171 images /
+       ~11MB, so only for the verified rep or an installed
+       (standalone) app, only on a good connection, after idle.
+       Reports live progress into the rep-panel status. */
+    const maybePrefetchImages = async () => {
+      try {
+        if (prefetchRunning || !navigator.onLine) return;
+        const conn = navigator.connection;
+        if (conn && (conn.saveData ||
+            /^(slow-)?2g$/.test(conn.effectiveType || ''))) return;
+        const installed = window.matchMedia &&
+          window.matchMedia('(display-mode: standalone)').matches;
+        const rep = window.__synergyRepLogin &&
+          window.__synergyRepLogin.isLoggedIn();
+        if (!installed && !rep) return;
+        const list = collectImageUrls();
+        if (!list.length) return;
+        if (prefetchDoneHash === hashUrls(list) &&
+            lastState && lastState.ready) return;
+        /* Only download images that are NOT already in the SW
+           image cache. Fetching the whole set on every open
+           re-downloaded ~11MB each time («مابدي اضل تحمل
+           الصور من جديد»). */
+        prefetchRunning = true;
+        const cachedSet = await cacheUrlSet('-images');
+        const missing = list.filter(
+          u => !cachedSet.has(stripSearch(u)));
+        if (!missing.length) {
+          prefetchDoneHash = hashUrls(list);
+          return;
+        }
+        let cursor = 0;
+        let done = 0;
+        render(lastState, { done, total: missing.length });
+        const worker = async () => {
+          while (cursor < missing.length) {
+            const url = missing[cursor++];
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                const res = await fetch(url);
+                if (res && (res.ok || res.type === 'opaque')) break;
+              } catch (_) {}
+            }
+            done++;
+            if (done % 5 === 0 || done === missing.length) {
+              render(lastState, { done, total: missing.length });
+            }
+          }
+        };
+        await Promise.all([worker(), worker(), worker()]);
+        prefetchDoneHash = hashUrls(list);
+      } catch (_) {
+      } finally {
+        prefetchRunning = false;
+        await checkReadiness().catch(() => {});
+      }
+    };
+
+    /* Bounded triggers only — no polling loops. */
+    try {
+      let tries = 0;
+      const initialCheck = () => {
+        checkReadiness().then(state => {
+          tries++;
+          if (!state.imagesTotal && tries < 6) {
+            setTimeout(initialCheck, 3000);
+          }
+        }).catch(() => {});
+      };
+      const schedule = () => {
+        setTimeout(initialCheck, 2500);
+        setTimeout(maybePrefetchImages, 6000);
+        /* Catalog may swap in from the cloud after first paint;
+           one late re-check catches the final image set. */
+        setTimeout(() => { checkReadiness().catch(() => {}); maybePrefetchImages(); }, 20000);
+      };
+      if (document.readyState === 'complete') schedule();
+      else window.addEventListener('load', schedule);
+      window.addEventListener('online', () => {
+        render(lastState);
+        maybePrefetchImages();
+        checkReadiness().catch(() => {});
+      });
+      window.addEventListener('offline', () => {
+        render(lastState);
+        checkReadiness().catch(() => {});
+      });
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener(
+          'controllerchange',
+          () => checkReadiness().catch(() => {}));
+      }
+      /* Opening the rep panel refreshes the status and, for a
+         logged-in rep, kicks off any missing image download. */
+      const repBtn = document.getElementById('synergyRepBtn');
+      if (repBtn) {
+        repBtn.addEventListener('click', () => {
+          checkReadiness().catch(() => {});
+          maybePrefetchImages();
+        });
+      }
+    } catch (_) {}
+    ensureUi();
+    render(null);
+    window.__synergyOfflineSite = {
+      maybePrefetchImages,
+      checkReadiness,
+      getState: () => lastState
+    };
+  })();
+  /* === offline site end === */
+
+  /* ================= PWA install (تنزيل التطبيق) =================
+     Owner asked for "خاصية التنزيل متل التطبيق". Manifest +
+     icons + SW already deployed, so this only adds the install
+     UX: capture beforeinstallprompt, a small header chip for
+     everyone (only when installable, dismissible for 30 days),
+     and an always-available button in the rep panel. Where the
+     prompt is unavailable (iOS Safari, already installed,
+     criteria not met yet) the rep button shows Arabic manual
+     instructions instead. Nothing here blocks the storefront. */
+  /* === pwa install start === */
+  (function pwaInstall() {
+    const DISMISS_KEY = 'synergy_install_dismissed_at_v1';
+    const INSTALLED_KEY = 'synergy_install_done_v1';
+    const DISMISS_MS = 30 * 24 * 60 * 60 * 1000;
+    let deferredPrompt = null;
+    let chip = null;
+    let repInstallBtn = null;
+    let overlay = null;
+
+    const store = {
+      get(key) {
+        try { return window.localStorage.getItem(key); }
+        catch (_) { return null; }
+      },
+      set(key, value) {
+        try { window.localStorage.setItem(key, value); }
+        catch (_) {}
+      }
+    };
+    function isStandalone() {
+      try {
+        return !!((window.matchMedia &&
+          window.matchMedia('(display-mode: standalone)').matches) ||
+          window.navigator.standalone === true);
+      } catch (_) { return false; }
+    }
+    function isDismissed() {
+      const at = Number(store.get(DISMISS_KEY) || 0);
+      return !!at && (Date.now() - at) < DISMISS_MS;
+    }
+    function toast(message) {
+      try {
+        if (typeof showToast === 'function') showToast(message);
+      } catch (_) {}
+    }
+    function updateChip() {
+      if (!chip) return;
+      const show = !!deferredPrompt && !isStandalone() &&
+        !isDismissed() && !store.get(INSTALLED_KEY);
+      chip.style.display = show ? 'inline-flex' : 'none';
+    }
+    function updateRepButton() {
+      if (!repInstallBtn) return;
+      repInstallBtn.textContent = isStandalone()
+        ? '📲 التطبيق مثبّت على جهازك'
+        : '📲 تنزيل التطبيق';
+    }
+    function dismissChip() {
+      store.set(DISMISS_KEY, String(Date.now()));
+      updateChip();
+    }
+    function showInstructions() {
+      if (!overlay) return;
+      overlay.style.display = 'flex';
+      overlay.classList.add('active');
+    }
+    function hideInstructions() {
+      if (!overlay) return;
+      overlay.style.display = 'none';
+      overlay.classList.remove('active');
+    }
+    async function promptInstall() {
+      if (isStandalone()) {
+        toast('📲 التطبيق مثبّت وعم تستخدمه هلق');
+        return 'standalone';
+      }
+      if (!deferredPrompt) {
+        showInstructions();
+        return 'instructions';
+      }
+      const promptEvent = deferredPrompt;
+      deferredPrompt = null;
+      updateChip();
+      try {
+        promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        if (choice && choice.outcome === 'accepted') {
+          store.set(INSTALLED_KEY, '1');
+          toast('✅ عم يتنزّل التطبيق…');
+          return 'accepted';
+        }
+        /* Declined the native prompt: don't nag for 30 days. */
+        dismissChip();
+        return 'dismissed';
+      } catch (_) {
+        showInstructions();
+        return 'instructions';
+      }
+    }
+
+    try {
+      /* iOS home-screen icon + standalone hints (no manifest
+         change needed, so no zip re-upload). */
+      if (!document.querySelector('link[rel="apple-touch-icon"]')) {
+        const icon = document.createElement('link');
+        icon.rel = 'apple-touch-icon';
+        icon.href = './icons/icon-192.png';
+        document.head.appendChild(icon);
+      }
+      if (!document.querySelector(
+          'meta[name="mobile-web-app-capable"]')) {
+        const meta = document.createElement('meta');
+        meta.name = 'mobile-web-app-capable';
+        meta.content = 'yes';
+        document.head.appendChild(meta);
+      }
+    } catch (_) {}
+
+    try {
+      const style = document.createElement('style');
+      style.id = 'synergyInstallStyles';
+      style.textContent = `
+        #synergyInstallChip{display:none;align-items:center;gap:2px;white-space:nowrap;border:1.5px solid rgba(255,120,40,0.65);border-radius:999px;background:linear-gradient(135deg,#ff7828,#ea580c);padding:2px 4px 2px 10px}
+        #synergyInstallChip button{border:0;background:transparent;color:#fff;font:inherit;font-size:0.8rem;font-weight:900;cursor:pointer;padding:6px 2px;min-height:36px}
+        #synergyInstallDismiss{opacity:0.85;font-size:0.95rem !important;padding:6px 8px !important}
+        #synergyInstallOverlay{z-index:10001;display:none;align-items:center;justify-content:center}
+        #synergyInstallPanel{width:min(360px,calc(100vw - 24px));background:linear-gradient(160deg,#0f172a,#1e293b);color:#f8fafc;border:1px solid rgba(255,120,40,0.45);border-radius:18px;padding:20px 18px;direction:rtl;font-family:inherit;box-shadow:0 18px 50px rgba(0,0,0,0.5)}
+        #synergyInstallPanel h2{font-size:1.05rem;font-weight:900;margin:0 0 8px}
+        #synergyInstallPanel p{font-size:0.85rem;color:#e2e8f0;line-height:1.8;margin:0 0 10px}
+      `;
+      document.head.appendChild(style);
+
+      chip = document.createElement('span');
+      chip.id = 'synergyInstallChip';
+      const chipBtn = document.createElement('button');
+      chipBtn.type = 'button';
+      chipBtn.id = 'synergyInstallBtn';
+      chipBtn.textContent = '📲 تنزيل التطبيق';
+      chipBtn.title = 'ثبّت سينرجي كتطبيق على جهازك';
+      chipBtn.addEventListener('click', () => { promptInstall(); });
+      const chipDismiss = document.createElement('button');
+      chipDismiss.type = 'button';
+      chipDismiss.id = 'synergyInstallDismiss';
+      chipDismiss.textContent = '✕';
+      chipDismiss.title = 'إخفاء';
+      chipDismiss.setAttribute('aria-label', 'إخفاء زر تنزيل التطبيق');
+      chipDismiss.addEventListener('click', dismissChip);
+      chip.appendChild(chipBtn);
+      chip.appendChild(chipDismiss);
+      const headerActions = document.querySelector('.header-actions');
+      if (headerActions) headerActions.appendChild(chip);
+      else document.body.appendChild(chip);
+
+      overlay = document.createElement('div');
+      overlay.id = 'synergyInstallOverlay';
+      overlay.className = 'modal-overlay';
+      overlay.innerHTML =
+        '<section id="synergyInstallPanel" role="dialog" ' +
+        'aria-modal="true" aria-label="تنزيل التطبيق">' +
+        '<h2>📲 تنزيل التطبيق</h2>' +
+        '<p><strong>أندرويد (Chrome):</strong> كبس ⋮ فوق، ' +
+        'وبعدين «تثبيت التطبيق» أو «إضافة إلى الشاشة ' +
+        'الرئيسية».</p>' +
+        '<p><strong>آيفون (Safari):</strong> كبس زر المشاركة ' +
+        '⬆️، وبعدين «إضافة إلى الشاشة الرئيسية».</p>' +
+        '<p>بعد التثبيت بيصير عندك أيقونة سينرجي على الشاشة، ' +
+        'وبيفتح متل أي تطبيق وبيشتغل بدون نت.</p>' +
+        '<button type="button" class="synergy-rep-ghost" ' +
+        'id="synergyInstallClose">إغلاق</button>' +
+        '</section>';
+      document.body.appendChild(overlay);
+      overlay.addEventListener('click', event => {
+        if (event.target === overlay) hideInstructions();
+      });
+      const closeBtn = document.getElementById('synergyInstallClose');
+      if (closeBtn) closeBtn.addEventListener('click',
+        hideInstructions);
+
+      /* Always-available button in the rep panel (outside the
+         login/session views), right above the status line. */
+      const panel = document.getElementById('synergyRepPanel');
+      if (panel && !document.getElementById('synergyRepInstall')) {
+        repInstallBtn = document.createElement('button');
+        repInstallBtn.type = 'button';
+        repInstallBtn.id = 'synergyRepInstall';
+        repInstallBtn.className = 'synergy-rep-ghost';
+        repInstallBtn.addEventListener('click',
+          () => { promptInstall(); });
+        const status = document.getElementById('synergyRepStatus');
+        if (status && status.parentNode === panel) {
+          panel.insertBefore(repInstallBtn, status);
+        } else {
+          panel.appendChild(repInstallBtn);
+        }
+        updateRepButton();
+      }
+    } catch (_) { /* install UX must never break the storefront */ }
+
+    try {
+      window.addEventListener('beforeinstallprompt', event => {
+        event.preventDefault();
+        deferredPrompt = event;
+        updateChip();
+        updateRepButton();
+      });
+      window.addEventListener('appinstalled', () => {
+        deferredPrompt = null;
+        store.set(INSTALLED_KEY, '1');
+        updateChip();
+        updateRepButton();
+        toast('✅ تم تنزيل التطبيق — بتلاقيه على شاشتك الرئيسية');
+      });
+    } catch (_) {}
+
+    updateChip();
+    window.__synergyInstall = {
+      promptInstall,
+      dismissChip,
+      showInstructions,
+      isStandalone,
+      hasPrompt: () => !!deferredPrompt
+    };
+  })();
+  /* === pwa install end === */
+
+  /* ================= Site QR (رمز QR للموقع) =================
+     Owner asked for the QR "من قلب الموقع": a header button for
+     everyone that opens a modal with a big QR of the storefront
+     URL, share + PNG download. The QR encoder below is embedded
+     (byte mode, error-correction level M, versions 1-10) so it
+     works fully offline in the installed app — no CDN, no
+     network. URL is location.origin + pathname so it stays
+     correct if the site ever moves. */
+  /* === site qr start === */
+  (function siteQr() {
+    /* ---- QR encoder (byte mode, EC level M, versions 1-10) ---- */
+    // Per version: [total codewords, EC codewords per block,
+    // [[block count, data codewords each], ...] groups]
+    const QR_TABLE_M = [
+      null,
+      [26, 10, [[1, 16]]],
+      [44, 16, [[1, 28]]],
+      [70, 26, [[1, 44]]],
+      [100, 18, [[2, 32]]],
+      [134, 24, [[2, 43]]],
+      [172, 16, [[4, 27]]],
+      [196, 18, [[4, 31]]],
+      [242, 22, [[2, 38], [2, 39]]],
+      [292, 22, [[3, 36], [2, 37]]],
+      [346, 26, [[4, 43], [1, 44]]]
+    ];
+    const QR_ALIGN = [
+      null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34],
+      [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]
+    ];
+    const QR_REMAINDER = [0, 0, 7, 7, 7, 7, 7, 0, 0, 0, 0];
+
+    // GF(256) tables, primitive polynomial x^8+x^4+x^3+x^2+1.
+    const GF_EXP = new Array(512);
+    const GF_LOG = new Array(256);
+    (function initGf() {
+      let x = 1;
+      for (let i = 0; i < 255; i++) {
+        GF_EXP[i] = x;
+        GF_LOG[x] = i;
+        x <<= 1;
+        if (x & 0x100) x ^= 0x11d;
+      }
+      for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+    })();
+    function gfMul(a, b) {
+      return (a && b) ? GF_EXP[GF_LOG[a] + GF_LOG[b]] : 0;
+    }
+    function rsGenerator(degree) {
+      let poly = [1];
+      for (let i = 0; i < degree; i++) {
+        const next = new Array(poly.length + 1).fill(0);
+        for (let j = 0; j < poly.length; j++) {
+          next[j] ^= gfMul(poly[j], GF_EXP[i]);
+          next[j + 1] ^= poly[j];
+        }
+        poly = next;
+      }
+      return poly; // coefficients, lowest degree first
+    }
+    function rsEc(data, ecLen) {
+      const gen = rsGenerator(ecLen);
+      const res = new Array(ecLen).fill(0);
+      for (const byte of data) {
+        const factor = byte ^ res.shift();
+        res.push(0);
+        for (let i = 0; i < ecLen; i++) {
+          res[i] ^= gfMul(gen[ecLen - 1 - i], factor);
+        }
+      }
+      return res;
+    }
+
+    function utf8Bytes(text) {
+      const bytes = [];
+      for (const ch of String(text)) {
+        const cp = ch.codePointAt(0);
+        if (cp < 0x80) bytes.push(cp);
+        else if (cp < 0x800) {
+          bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+        } else if (cp < 0x10000) {
+          bytes.push(0xe0 | (cp >> 12),
+            0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        } else {
+          bytes.push(0xf0 | (cp >> 18),
+            0x80 | ((cp >> 12) & 0x3f),
+            0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        }
+      }
+      return bytes;
+    }
+
+    function dataCapacity(version) {
+      return QR_TABLE_M[version][2]
+        .reduce((sum, [count, each]) => sum + count * each, 0);
+    }
+    function pickVersion(byteLen) {
+      for (let v = 1; v <= 10; v++) {
+        const lenBits = v >= 10 ? 16 : 8;
+        if (4 + lenBits + byteLen * 8 <= dataCapacity(v) * 8) {
+          return v;
+        }
+      }
+      throw new Error('النص طويل كتير لرمز QR');
+    }
+
+    function buildCodewords(bytes, version) {
+      const bits = [];
+      const push = (value, len) => {
+        for (let i = len - 1; i >= 0; i--) {
+          bits.push((value >> i) & 1);
+        }
+      };
+      push(0x4, 4); // byte mode
+      push(bytes.length, version >= 10 ? 16 : 8);
+      bytes.forEach(b => push(b, 8));
+      const capacityBits = dataCapacity(version) * 8;
+      push(0, Math.min(4, capacityBits - bits.length));
+      while (bits.length % 8) bits.push(0);
+      const pads = [0xec, 0x11];
+      for (let i = 0; bits.length < capacityBits; i++) {
+        push(pads[i % 2], 8);
+      }
+      const data = [];
+      for (let i = 0; i < bits.length; i += 8) {
+        let byte = 0;
+        for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+        data.push(byte);
+      }
+      // Split into blocks, compute EC, interleave data then EC.
+      const [, ecLen, groups] = QR_TABLE_M[version];
+      const blocks = [];
+      let offset = 0;
+      for (const [count, each] of groups) {
+        for (let i = 0; i < count; i++) {
+          const block = data.slice(offset, offset + each);
+          offset += each;
+          blocks.push({ data: block, ec: rsEc(block, ecLen) });
+        }
+      }
+      const out = [];
+      const maxData = Math.max(...blocks.map(b => b.data.length));
+      for (let i = 0; i < maxData; i++) {
+        for (const b of blocks) {
+          if (i < b.data.length) out.push(b.data[i]);
+        }
+      }
+      for (let i = 0; i < ecLen; i++) {
+        for (const b of blocks) out.push(b.ec[i]);
+      }
+      return out;
+    }
+
+    function bchRemainder(value, generator, degree) {
+      let rem = value;
+      for (let i = 0; i < degree; i++) {
+        rem = (rem << 1) ^ (((rem >> (degree - 1)) & 1)
+          ? generator : 0);
+      }
+      return rem;
+    }
+    function formatBits(mask) {
+      const data = (0x0 << 3) | mask; // EC level M indicator = 00
+      const rem = bchRemainder(data, 0x537, 10);
+      return ((data << 10) | rem) ^ 0x5412;
+    }
+    function versionBits(version) {
+      const rem = bchRemainder(version, 0x1f25, 12);
+      return (version << 12) | rem;
+    }
+
+    function buildMatrix(version, codewords) {
+      const size = version * 4 + 17;
+      const modules = Array.from({ length: size },
+        () => new Array(size).fill(null));
+      const set = (x, y, dark) => {
+        if (x >= 0 && x < size && y >= 0 && y < size) {
+          modules[y][x] = !!dark;
+        }
+      };
+      // Timing patterns.
+      for (let i = 0; i < size; i++) {
+        set(i, 6, i % 2 === 0);
+        set(6, i, i % 2 === 0);
+      }
+      // Finder patterns with separators.
+      const finder = (cx, cy) => {
+        for (let dy = -4; dy <= 4; dy++) {
+          for (let dx = -4; dx <= 4; dx++) {
+            const dist = Math.max(Math.abs(dx), Math.abs(dy));
+            set(cx + dx, cy + dy, dist !== 2 && dist !== 4);
+          }
+        }
+      };
+      finder(3, 3);
+      finder(size - 4, 3);
+      finder(3, size - 4);
+      // Alignment patterns.
+      const centers = QR_ALIGN[version];
+      for (const cy of centers) {
+        for (const cx of centers) {
+          const corner = (cx === centers[0] && cy === centers[0]) ||
+            (cx === centers[0] && cy === centers[centers.length - 1]) ||
+            (cx === centers[centers.length - 1] &&
+              cy === centers[0]);
+          if (corner) continue;
+          for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              set(cx + dx, cy + dy,
+                Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+            }
+          }
+        }
+      }
+      // Reserve format info areas (+ dark module).
+      for (let i = 0; i < 9; i++) {
+        if (modules[8][i] === null) modules[8][i] = false;
+        if (modules[i][8] === null) modules[i][8] = false;
+      }
+      for (let i = 0; i < 8; i++) {
+        modules[8][size - 1 - i] = false;
+        modules[size - 1 - i][8] = false;
+      }
+      modules[size - 8][8] = true; // dark module
+      // Version info areas.
+      if (version >= 7) {
+        for (let i = 0; i < 6; i++) {
+          for (let j = 0; j < 3; j++) {
+            modules[i][size - 11 + j] = false;
+            modules[size - 11 + j][i] = false;
+          }
+        }
+      }
+      // Data bits in zigzag, skipping column 6.
+      const bits = [];
+      codewords.forEach(byte => {
+        for (let i = 7; i >= 0; i--) bits.push((byte >> i) & 1);
+      });
+      for (let i = 0; i < QR_REMAINDER[version]; i++) bits.push(0);
+      let bitIndex = 0;
+      for (let right = size - 1; right >= 1; right -= 2) {
+        if (right === 6) right = 5;
+        for (let vert = 0; vert < size; vert++) {
+          for (let j = 0; j < 2; j++) {
+            const x = right - j;
+            const upward = ((right + 1) & 2) === 0;
+            const y = upward ? size - 1 - vert : vert;
+            if (modules[y][x] === null) {
+              modules[y][x] = bitIndex < bits.length
+                ? bits[bitIndex++] === 1 : false;
+            }
+          }
+        }
+      }
+      return modules;
+    }
+
+    const MASKS = [
+      (x, y) => (x + y) % 2 === 0,
+      (x, y) => y % 2 === 0,
+      x => x % 3 === 0,
+      (x, y) => (x + y) % 3 === 0,
+      (x, y) => (Math.floor(y / 2) + Math.floor(x / 3)) % 2 === 0,
+      (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+      (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
+      (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0
+    ];
+
+    function applyMaskAndFormat(base, version, mask) {
+      const size = base.length;
+      const modules = base.map(row => row.slice());
+      // Rebuild function-pattern map to know which cells are data:
+      // a cell is data iff it was null before data placement, which
+      // we recompute by masking only cells not in function areas.
+      const isFunction = functionMap(version);
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          if (!isFunction[y][x] && MASKS[mask](x, y)) {
+            modules[y][x] = !modules[y][x];
+          }
+        }
+      }
+      // Format info, both copies.
+      const bits = formatBits(mask);
+      const get = i => ((bits >> i) & 1) === 1;
+      for (let i = 0; i <= 5; i++) modules[i][8] = get(i);
+      modules[7][8] = get(6);
+      modules[8][8] = get(7);
+      modules[8][7] = get(8);
+      for (let i = 9; i < 15; i++) modules[8][14 - i] = get(i);
+      for (let i = 0; i < 8; i++) {
+        modules[8][size - 1 - i] = get(i);
+      }
+      for (let i = 8; i < 15; i++) {
+        modules[size - 15 + i][8] = get(i);
+      }
+      modules[size - 8][8] = true;
+      // Version info.
+      if (version >= 7) {
+        const vbits = versionBits(version);
+        for (let i = 0; i < 18; i++) {
+          const dark = ((vbits >> i) & 1) === 1;
+          modules[Math.floor(i / 3)][size - 11 + (i % 3)] = dark;
+          modules[size - 11 + (i % 3)][Math.floor(i / 3)] = dark;
+        }
+      }
+      return modules;
+    }
+
+    function functionMap(version) {
+      const size = version * 4 + 17;
+      const map = Array.from({ length: size },
+        () => new Array(size).fill(false));
+      const mark = (x, y) => {
+        if (x >= 0 && x < size && y >= 0 && y < size) map[y][x] = true;
+      };
+      for (let i = 0; i < size; i++) { mark(i, 6); mark(6, i); }
+      const finder = (cx, cy) => {
+        for (let dy = -4; dy <= 4; dy++) {
+          for (let dx = -4; dx <= 4; dx++) mark(cx + dx, cy + dy);
+        }
+      };
+      finder(3, 3);
+      finder(size - 4, 3);
+      finder(3, size - 4);
+      const centers = QR_ALIGN[version];
+      for (const cy of centers) {
+        for (const cx of centers) {
+          const corner = (cx === centers[0] && cy === centers[0]) ||
+            (cx === centers[0] && cy === centers[centers.length - 1]) ||
+            (cx === centers[centers.length - 1] &&
+              cy === centers[0]);
+          if (corner) continue;
+          for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) mark(cx + dx, cy + dy);
+          }
+        }
+      }
+      for (let i = 0; i < 9; i++) { mark(i, 8); mark(8, i); }
+      for (let i = 0; i < 8; i++) {
+        mark(size - 1 - i, 8);
+        mark(8, size - 1 - i);
+      }
+      if (version >= 7) {
+        for (let i = 0; i < 6; i++) {
+          for (let j = 0; j < 3; j++) {
+            mark(size - 11 + j, i);
+            mark(i, size - 11 + j);
+          }
+        }
+      }
+      return map;
+    }
+
+    function penalty(modules) {
+      const size = modules.length;
+      let score = 0;
+      const runPenalty = line => {
+        let run = 1;
+        for (let i = 1; i <= line.length; i++) {
+          if (i < line.length && line[i] === line[i - 1]) run++;
+          else {
+            if (run >= 5) score += 3 + (run - 5);
+            run = 1;
+          }
+        }
+      };
+      for (let y = 0; y < size; y++) {
+        runPenalty(modules[y]);
+        runPenalty(modules.map(row => row[y]));
+      }
+      for (let y = 0; y < size - 1; y++) {
+        for (let x = 0; x < size - 1; x++) {
+          const c = modules[y][x];
+          if (c === modules[y][x + 1] && c === modules[y + 1][x] &&
+              c === modules[y + 1][x + 1]) score += 3;
+        }
+      }
+      const pattern = [true, false, true, true, true, false, true,
+        false, false, false, false];
+      const patternRev = pattern.slice().reverse();
+      const matchAt = (line, at, pat) =>
+        pat.every((v, i) => line[at + i] === v);
+      for (let y = 0; y < size; y++) {
+        const row = modules[y];
+        const col = modules.map(r => r[y]);
+        for (let i = 0; i + 11 <= size; i++) {
+          if (matchAt(row, i, pattern) ||
+              matchAt(row, i, patternRev)) score += 40;
+          if (matchAt(col, i, pattern) ||
+              matchAt(col, i, patternRev)) score += 40;
+        }
+      }
+      let dark = 0;
+      modules.forEach(row => row.forEach(c => { if (c) dark++; }));
+      const percent = dark * 100 / (size * size);
+      score += Math.floor(Math.abs(percent - 50) / 5) * 10;
+      return score;
+    }
+
+    function encodeQr(text) {
+      const bytes = utf8Bytes(text);
+      const version = pickVersion(bytes.length);
+      const codewords = buildCodewords(bytes, version);
+      const base = buildMatrix(version, codewords);
+      let best = null;
+      let bestScore = Infinity;
+      for (let mask = 0; mask < 8; mask++) {
+        const candidate = applyMaskAndFormat(base, version, mask);
+        const score = penalty(candidate);
+        if (score < bestScore) {
+          bestScore = score;
+          best = { version, mask, modules: candidate };
+        }
+      }
+      return best;
+    }
+
+    /* ---- UI ---- */
+    const SITE_NAME = 'سينرجي للتوزيع';
+    function siteUrl() {
+      try {
+        if (window.location.protocol === 'http:' ||
+            window.location.protocol === 'https:') {
+          return window.location.origin + window.location.pathname;
+        }
+      } catch (_) {}
+      return 'https://essa332211-source.github.io/' +
+        'synergy-catalog-site/';
+    }
+    function toast(message) {
+      try {
+        if (typeof showToast === 'function') showToast(message);
+      } catch (_) {}
+    }
+
+    let overlay = null;
+    let canvas = null;
+    let currentQr = null;
+
+    function drawQr(targetCanvas, qr, withCaption) {
+      const modules = qr.modules;
+      const count = modules.length;
+      const quiet = 4;
+      const scale = withCaption ? 24 : 16;
+      const qrSize = (count + quiet * 2) * scale;
+      const captionH = withCaption ? 150 : 0;
+      targetCanvas.width = qrSize;
+      targetCanvas.height = qrSize + captionH;
+      const ctx = targetCanvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetCanvas.width, targetCanvas.height);
+      ctx.fillStyle = '#0b1120';
+      for (let y = 0; y < count; y++) {
+        for (let x = 0; x < count; x++) {
+          if (modules[y][x]) {
+            ctx.fillRect((x + quiet) * scale, (y + quiet) * scale,
+              scale, scale);
+          }
+        }
+      }
+      if (withCaption) {
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#0b1120';
+        ctx.font = '900 54px sans-serif';
+        ctx.fillText(SITE_NAME, qrSize / 2, qrSize + 62);
+        ctx.fillStyle = '#ea580c';
+        ctx.font = '700 30px sans-serif';
+        ctx.fillText(siteUrl().replace(/^https?:\/\//, ''),
+          qrSize / 2, qrSize + 112);
+      }
+      return targetCanvas;
+    }
+
+    function openQr() {
+      if (!overlay) return;
+      try {
+        currentQr = encodeQr(siteUrl());
+        drawQr(canvas, currentQr, false);
+        const urlEl = document.getElementById('synergyQrUrl');
+        if (urlEl) urlEl.textContent = siteUrl();
+      } catch (_) {
+        toast('⚠️ ما قدرنا نولّد رمز QR');
+        return;
+      }
+      overlay.style.display = 'flex';
+      overlay.classList.add('active');
+    }
+    function closeQr() {
+      if (!overlay) return;
+      overlay.style.display = 'none';
+      overlay.classList.remove('active');
+    }
+
+    async function copyLink() {
+      const url = siteUrl();
+      try {
+        if (window.navigator.clipboard &&
+            window.navigator.clipboard.writeText) {
+          await window.navigator.clipboard.writeText(url);
+          toast('✅ اننسخ رابط الموقع');
+          return 'clipboard';
+        }
+        throw new Error('no clipboard');
+      } catch (_) {
+        try {
+          const area = document.createElement('textarea');
+          area.value = url;
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.body.appendChild(area);
+          area.select();
+          document.execCommand('copy');
+          area.remove();
+          toast('✅ اننسخ رابط الموقع');
+          return 'execCommand';
+        } catch (__) {
+          toast('⚠️ ما قدرنا ننسخ الرابط');
+          return 'failed';
+        }
+      }
+    }
+    async function shareSite() {
+      const url = siteUrl();
+      if (window.navigator.share) {
+        try {
+          await window.navigator.share({
+            title: SITE_NAME,
+            text: 'كتالوج ' + SITE_NAME + ' — اطلب من الموقع مباشرة',
+            url
+          });
+          return 'shared';
+        } catch (error) {
+          if (error && error.name === 'AbortError') return 'aborted';
+          return copyLink();
+        }
+      }
+      return copyLink();
+    }
+    function downloadQr() {
+      try {
+        const qr = currentQr || encodeQr(siteUrl());
+        const out = document.createElement('canvas');
+        drawQr(out, qr, true);
+        const link = document.createElement('a');
+        link.download = 'synergy-site-qr.png';
+        link.href = out.toDataURL('image/png');
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        toast('✅ نزلت صورة رمز QR');
+        return 'downloaded';
+      } catch (_) {
+        toast('⚠️ ما قدرنا ننزّل الصورة');
+        return 'failed';
+      }
+    }
+
+    try {
+      if (!document.getElementById('synergyQrBtn')) {
+        const style = document.createElement('style');
+        style.id = 'synergyQrStyles';
+        style.textContent = `
+          #synergyQrBtn{white-space:nowrap;padding:6px 10px !important;font-size:0.82rem !important;font-weight:900;border-color:rgba(255,120,40,0.55) !important}
+          #synergyQrOverlay{z-index:10002;display:none;align-items:center;justify-content:center}
+          #synergyQrPanel{width:min(360px,calc(100vw - 24px));background:linear-gradient(160deg,#0f172a,#1e293b);color:#f8fafc;border:1px solid rgba(255,120,40,0.45);border-radius:18px;padding:20px 18px;direction:rtl;font-family:inherit;box-shadow:0 18px 50px rgba(0,0,0,0.5);text-align:center}
+          #synergyQrPanel h2{font-size:1.05rem;font-weight:900;margin:0 0 12px}
+          #synergyQrCanvas{width:min(280px,72vw);height:auto;background:#fff;border-radius:14px;padding:8px;box-sizing:border-box}
+          #synergyQrName{font-size:1rem;font-weight:900;margin-top:12px}
+          #synergyQrUrl{font-size:0.72rem;color:#fdba74;direction:ltr;word-break:break-all;margin-top:2px}
+        `;
+        document.head.appendChild(style);
+
+        const qrButton = document.createElement('button');
+        qrButton.type = 'button';
+        qrButton.id = 'synergyQrBtn';
+        qrButton.className = 'btn-header';
+        qrButton.textContent = '📷 QR';
+        qrButton.title = 'رمز QR للموقع';
+        qrButton.setAttribute('aria-label', 'رمز QR للموقع');
+        qrButton.addEventListener('click', openQr);
+        const headerActions = document.querySelector('.header-actions');
+        if (headerActions) {
+          const repBtn = document.getElementById('synergyRepBtn');
+          if (repBtn && repBtn.parentNode === headerActions) {
+            headerActions.insertBefore(qrButton, repBtn);
+          } else {
+            headerActions.appendChild(qrButton);
+          }
+        } else {
+          document.body.appendChild(qrButton);
+        }
+
+        overlay = document.createElement('div');
+        overlay.id = 'synergyQrOverlay';
+        overlay.className = 'modal-overlay';
+        overlay.innerHTML =
+          '<section id="synergyQrPanel" role="dialog" ' +
+          'aria-modal="true" aria-label="رمز QR للموقع">' +
+          '<h2>امسح الرمز لفتح كتالوج سينرجي</h2>' +
+          '<canvas id="synergyQrCanvas" width="656" ' +
+          'height="656"></canvas>' +
+          '<div id="synergyQrName">' + SITE_NAME + '</div>' +
+          '<div id="synergyQrUrl"></div>' +
+          '<button type="button" class="synergy-rep-primary" ' +
+          'id="synergyQrShare">📤 مشاركة</button>' +
+          '<button type="button" class="synergy-rep-ghost" ' +
+          'id="synergyQrDownload">⬇️ تنزيل الصورة</button>' +
+          '<button type="button" class="synergy-rep-ghost" ' +
+          'id="synergyQrClose">إغلاق</button>' +
+          '</section>';
+        document.body.appendChild(overlay);
+        canvas = document.getElementById('synergyQrCanvas');
+        overlay.addEventListener('click', event => {
+          if (event.target === overlay) closeQr();
+        });
+        document.addEventListener('keydown', event => {
+          if (event.key === 'Escape') closeQr();
+        });
+        document.getElementById('synergyQrClose')
+          .addEventListener('click', closeQr);
+        document.getElementById('synergyQrShare')
+          .addEventListener('click', () => { shareSite(); });
+        document.getElementById('synergyQrDownload')
+          .addEventListener('click', downloadQr);
+      }
+    } catch (_) { /* QR must never break the storefront */ }
+
+    window.__synergyQR = {
+      encode: encodeQr,
+      open: openQr,
+      close: closeQr,
+      share: shareSite,
+      download: downloadQr,
+      getUrl: siteUrl
+    };
+  })();
+  /* === site qr end === */
+
+  /* ================= customer reach (SEO + share) =================
+     Goal: best site, reach all customers. The deployed HTML
+     ships with only a <title> — no description/OG/canonical —
+     and root index.html does not deploy, so inject them here.
+     Note: JS-injected tags help search engines that render JS
+     and in-browser sharing; WhatsApp/Facebook link previews
+     read static HTML only, so a static head in the deployed
+     zip remains the full fix for previews. Share button sits
+     next to the QR button, visible to customers, one tap. */
+  /* === customer reach start === */
+  (function customerReach() {
+    const SITE_NAME = 'سينرجي للتوزيع';
+    const DESCRIPTION = 'كتالوج سينرجي — ' +
+      'شوف المواد والأسعار بالدولار والليرة واطلب مباشرة ' +
+      'من الموقع.';
+    function siteUrl() {
+      try {
+        const u = new URL(window.location.href);
+        if (!/^https?:$/.test(u.protocol)) throw new Error('x');
+        let path = u.pathname;
+        if (!path.endsWith('/')) {
+          path = path.replace(/[^/]*$/, '');
+        }
+        return u.origin + path;
+      } catch (_) {
+        return 'https://essa332211-source.github.io/' +
+          'synergy-catalog-site/';
+      }
+    }
+    function setMeta(attr, key, content) {
+      let el = document.head.querySelector(
+        'meta[' + attr + '="' + key + '"]');
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      if (!el.getAttribute('content')) {
+        el.setAttribute('content', content);
+      }
+      return el;
+    }
+    function injectMeta() {
+      const url = siteUrl();
+      const title = SITE_NAME + ' — كتالوج الجملة والطلب المباشر';
+      if (!document.title ||
+          document.title.indexOf(SITE_NAME) === -1) {
+        document.title = title;
+      }
+      setMeta('name', 'description', DESCRIPTION);
+      setMeta('name', 'theme-color', '#0f172a');
+      setMeta('property', 'og:type', 'website');
+      setMeta('property', 'og:site_name', SITE_NAME);
+      setMeta('property', 'og:title', title);
+      setMeta('property', 'og:description', DESCRIPTION);
+      setMeta('property', 'og:url', url);
+      setMeta('property', 'og:image', url + 'icons/icon-512.png');
+      setMeta('property', 'og:locale', 'ar_SY');
+      setMeta('name', 'twitter:card', 'summary');
+      setMeta('name', 'twitter:title', title);
+      setMeta('name', 'twitter:description', DESCRIPTION);
+      setMeta('name', 'twitter:image',
+        url + 'icons/icon-512.png');
+      if (!document.head.querySelector('link[rel="canonical"]')) {
+        const link = document.createElement('link');
+        link.rel = 'canonical';
+        link.href = url;
+        document.head.appendChild(link);
+      }
+    }
+    function toast(message) {
+      try {
+        if (typeof showToast === 'function') showToast(message);
+      } catch (_) {}
+    }
+    async function copyLink() {
+      const url = siteUrl();
+      try {
+        if (window.navigator.clipboard &&
+            window.navigator.clipboard.writeText) {
+          await window.navigator.clipboard.writeText(url);
+          toast('✅ اننسخ رابط الموقع');
+          return 'clipboard';
+        }
+        throw new Error('no clipboard');
+      } catch (_) {
+        try {
+          const area = document.createElement('textarea');
+          area.value = url;
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.body.appendChild(area);
+          area.select();
+          document.execCommand('copy');
+          area.remove();
+          toast('✅ اننسخ رابط الموقع');
+          return 'execCommand';
+        } catch (__) {
+          toast('⚠️ ما قدرنا ننسخ الرابط');
+          return 'failed';
+        }
+      }
+    }
+    async function shareSite() {
+      const url = siteUrl();
+      if (window.navigator.share) {
+        try {
+          await window.navigator.share({
+            title: SITE_NAME,
+            text: DESCRIPTION,
+            url
+          });
+          return 'shared';
+        } catch (error) {
+          if (error && error.name === 'AbortError') {
+            return 'aborted';
+          }
+          return copyLink();
+        }
+      }
+      return copyLink();
+    }
+    try { injectMeta(); } catch (_) {}
+    try {
+      if (!document.getElementById('synergyShareBtn')) {
+        const style = document.createElement('style');
+        style.id = 'synergyShareStyles';
+        style.textContent =
+          '#synergyShareBtn{white-space:nowrap;' +
+          'padding:6px 10px !important;' +
+          'font-size:0.82rem !important;font-weight:900;' +
+          'border-color:rgba(255,120,40,0.55) !important}';
+        document.head.appendChild(style);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'synergyShareBtn';
+        btn.className = 'btn-header';
+        btn.textContent = '📤 مشاركة الموقع';
+        btn.title = 'شارك الموقع مع زبون';
+        btn.setAttribute('aria-label', 'مشاركة الموقع');
+        btn.addEventListener('click', () => { shareSite(); });
+        const headerActions =
+          document.querySelector('.header-actions');
+        const qrBtn = document.getElementById('synergyQrBtn');
+        if (headerActions && qrBtn &&
+            qrBtn.parentNode === headerActions) {
+          headerActions.insertBefore(btn, qrBtn);
+        } else if (headerActions) {
+          const repBtn =
+            document.getElementById('synergyRepBtn');
+          if (repBtn && repBtn.parentNode === headerActions) {
+            headerActions.insertBefore(btn, repBtn);
+          } else {
+            headerActions.appendChild(btn);
+          }
+        } else {
+          document.body.appendChild(btn);
+        }
+      }
+    } catch (_) { /* share must never break the storefront */ }
+    window.__synergyReach = {
+      share: shareSite,
+      getUrl: siteUrl,
+      injectMeta
+    };
+  })();
+  /* === customer reach end === */
+
+  /* ================= back to top (⬆️ لفوق) =================
+     The catalog is one long list (170+ products); after scrolling
+     deep, getting back to search/companies meant a long swipe.
+     Small round button bottom-right (cart bar sits bottom-left,
+     offline chip above it), appears only after scrolling down,
+     hides while a sheet/modal is open. Pure UI: no data, no
+     prices, no orders touched. */
+  /* === back to top start === */
+  (function backToTop() {
+    try {
+      if (document.getElementById('synergyTopBtn')) return;
+      const style = document.createElement('style');
+      style.id = 'synergyTopStyles';
+      style.textContent =
+        '#synergyTopBtn{position:fixed;right:12px;' +
+        'bottom:calc(84px + env(safe-area-inset-bottom,0px));' +
+        'z-index:9000;width:44px;height:44px;border-radius:50%;' +
+        'border:1px solid rgba(255,120,40,0.55);' +
+        'background:rgba(15,23,42,0.92);color:#fdba74;' +
+        'font-size:1.15rem;font-weight:900;cursor:pointer;' +
+        'box-shadow:0 4px 16px rgba(0,0,0,0.35);' +
+        'opacity:0;pointer-events:none;transform:translateY(10px);' +
+        'transition:opacity 0.25s,transform 0.25s}' +
+        '#synergyTopBtn.synergy-top-show{opacity:1;' +
+        'pointer-events:auto;transform:none}' +
+        'body.synergy-overlay-open #synergyTopBtn{opacity:0 !important;' +
+        'pointer-events:none !important}';
+      document.head.appendChild(style);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'synergyTopBtn';
+      btn.textContent = '⬆️';
+      btn.title = 'ارجع لفوق';
+      btn.setAttribute('aria-label', 'ارجع لأعلى الصفحة');
+      btn.addEventListener('click', () => {
+        const reduce = window.matchMedia &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+      });
+      document.body.appendChild(btn);
+      let ticking = false;
+      function update() {
+        ticking = false;
+        btn.classList.toggle('synergy-top-show',
+          (window.scrollY || 0) > 600);
+      }
+      window.addEventListener('scroll', () => {
+        if (!ticking) {
+          ticking = true;
+          window.requestAnimationFrame(update);
+        }
+      }, { passive: true });
+      update();
+      window.__synergyTop = { button: btn, update };
+    } catch (_) { /* back-to-top must never break the storefront */ }
+  })();
+  /* === back to top end === */
+
+  /* ================= clear search (✕ مسح البحث) =================
+     After searching, clearing meant selecting all text by hand.
+     Small ✕ inside the search box (left side; the 🔍 sits right
+     in RTL), shown only while there is text. Tap clears the box,
+     re-runs the normal filter, and keeps focus for the next
+     search. Pure UI: no data, no prices, no orders touched. */
+  /* === clear search start === */
+  (function clearSearch() {
+    function init() {
+      try {
+        const input = document.getElementById('searchInput');
+        if (!input || document.getElementById('synergySearchClear')) {
+          return !!input;
+        }
+        const wrap = input.parentElement;
+        if (!wrap) return false;
+        if (getComputedStyle(wrap).position === 'static') {
+          wrap.style.position = 'relative';
+        }
+        const style = document.createElement('style');
+        style.id = 'synergySearchClearStyles';
+        style.textContent =
+          '#synergySearchClear{position:absolute;left:6px;top:50%;' +
+          'transform:translateY(-50%);width:34px;height:34px;' +
+          'border:none;border-radius:50%;cursor:pointer;' +
+          'background:rgba(255,120,40,0.16);color:#ea580c;' +
+          'font-size:1rem;font-weight:900;line-height:1;' +
+          'display:none;align-items:center;justify-content:center;' +
+          'z-index:5;padding:0}' +
+          '#synergySearchClear.synergy-clear-show{display:flex}' +
+          '#searchInput.synergy-has-text{padding-left:46px !important}';
+        document.head.appendChild(style);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'synergySearchClear';
+        btn.textContent = '✕';
+        btn.title = 'مسح البحث';
+        btn.setAttribute('aria-label', 'مسح البحث');
+        wrap.appendChild(btn);
+        function update() {
+          const has = !!(input.value && input.value.trim());
+          btn.classList.toggle('synergy-clear-show', has);
+          input.classList.toggle('synergy-has-text', has);
+        }
+        btn.addEventListener('click', () => {
+          input.value = '';
+          update();
+          if (typeof window.onFilterOrSortChanged === 'function') {
+            window.onFilterOrSortChanged(true);
+          } else {
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          input.focus();
+        });
+        input.addEventListener('input', update);
+        input.addEventListener('change', update);
+        update();
+        window.__synergySearchClear = { button: btn, update };
+        return true;
+      } catch (_) { return true; /* never break the storefront */ }
+    }
+    if (!init()) {
+      let tries = 0;
+      const timer = setInterval(() => {
+        if (init() || ++tries > 20) clearInterval(timer);
+      }, 500);
+    }
+  })();
+  /* === clear search end === */
+
+  /* ================= empty search: show all (عرض كل المواد) =================
+     A search with no matches left the customer on a dead-end
+     «لا توجد قطع مطابقة» message. Add one clear button inside
+     that empty state (only while the search box has text, the
+     case clearing actually fixes) that empties the search and
+     re-runs the normal filter. Pure UI: no data, no prices,
+     no orders touched. */
+  /* === empty search show-all start === */
+  (function emptySearchShowAll() {
+    let observing = false;
+    function scan() {
+      try {
+        const grid = document.getElementById('productsGrid');
+        const input = document.getElementById('searchInput');
+        if (!grid || !input) return false;
+        if (!observing && 'MutationObserver' in window) {
+          observing = true;
+          new MutationObserver(scan).observe(grid, { childList: true });
+        }
+        if (!input.value || !input.value.trim()) return true;
+        /* The page itself may already show a «عرض كل المواد»
+           button in this state — never stack a duplicate. */
+        const existing = Array.from(grid.querySelectorAll('button'))
+          .some(b => !b.classList.contains('synergy-show-all-btn') &&
+            b.textContent && b.textContent.includes('عرض كل المواد'));
+        if (existing) return true;
+        Array.from(grid.children).forEach(el => {
+          if (!el.textContent ||
+              !el.textContent.includes('لا توجد قطع مطابقة في هذا التبويب') ||
+              el.querySelector('.synergy-show-all-btn')) return;
+          if (!document.getElementById('synergyShowAllStyles')) {
+            const style = document.createElement('style');
+            style.id = 'synergyShowAllStyles';
+            style.textContent =
+              '.synergy-show-all-btn{display:block;margin:14px auto 4px;' +
+              'padding:10px 22px;border:none;border-radius:999px;' +
+              'background:#ea580c;color:#fff;font-size:1rem;' +
+              'font-weight:800;cursor:pointer;min-height:44px}';
+            document.head.appendChild(style);
+          }
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'synergy-show-all-btn';
+          btn.textContent = 'عرض كل المواد';
+          btn.addEventListener('click', () => {
+            input.value = '';
+            if (window.__synergySearchClear &&
+                typeof window.__synergySearchClear.update === 'function') {
+              window.__synergySearchClear.update();
+            }
+            if (typeof window.onFilterOrSortChanged === 'function') {
+              window.onFilterOrSortChanged(true);
+            } else {
+              input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+          });
+          el.appendChild(btn);
+        });
+        return true;
+      } catch (_) { return true; /* never break the storefront */ }
+    }
+    if (!scan()) {
+      let tries = 0;
+      const timer = setInterval(() => {
+        if (scan() || ++tries > 20) clearInterval(timer);
+      }, 500);
+    }
+    window.__synergyShowAll = { scan };
+  })();
+  /* === empty search show-all end === */
+
+  /* ================= result count (عدد المواد المعروضة) =================
+     The customer had no idea how many items a search or company
+     tab actually matched. Small muted line under the search row:
+     «عرض X مادة», read from the page's own filtered list (the
+     grid renders in chunks, so counting cards would undercount).
+     Updates on every grid re-render. Pure UI: no data, no
+     prices, no orders touched. */
+  /* === result count start === */
+  (function resultCount() {
+    let observing = false;
+    function update() {
+      try {
+        const grid = document.getElementById('productsGrid');
+        const input = document.getElementById('searchInput');
+        if (!grid || !input) return false;
+        let label = document.getElementById('synergyResultCount');
+        if (!label) {
+          const row = input.closest('.search-and-sort-row') ||
+            input.parentElement;
+          if (!row || !row.parentElement) return false;
+          if (!document.getElementById('synergyResultCountStyles')) {
+            const style = document.createElement('style');
+            style.id = 'synergyResultCountStyles';
+            style.textContent =
+              '#synergyResultCount{font-size:0.8rem;font-weight:700;' +
+              'color:var(--text-muted,#888);padding:2px 4px 0;' +
+              'min-height:1.1em}';
+            document.head.appendChild(style);
+          }
+          label = document.createElement('div');
+          label.id = 'synergyResultCount';
+          label.setAttribute('aria-live', 'polite');
+          row.parentElement.insertBefore(label, row.nextSibling);
+        }
+        if (!observing && 'MutationObserver' in window) {
+          observing = true;
+          new MutationObserver(update).observe(grid, { childList: true });
+        }
+        let count = null;
+        try {
+          if (typeof currentFilteredItems !== 'undefined' &&
+              Array.isArray(currentFilteredItems)) {
+            count = currentFilteredItems.length;
+          }
+        } catch (_) { count = null; }
+        const loading = !!document.getElementById('initialBrowserHintBox');
+        const text = (!loading && count !== null)
+          ? 'عرض ' + count + ' مادة' : '';
+        if (label.textContent !== text) label.textContent = text;
+        return true;
+      } catch (_) { return true; /* never break the storefront */ }
+    }
+    if (!update()) {
+      let tries = 0;
+      const timer = setInterval(() => {
+        if (update() || ++tries > 20) clearInterval(timer);
+      }, 500);
+    }
+    /* Catalog may finish loading after the grid settles. */
+    let ticks = 0;
+    const poll = setInterval(() => {
+      update();
+      if (++ticks > 20) clearInterval(poll);
+    }, 1000);
+    window.__synergyResultCount = { update };
+  })();
+  /* === result count end === */
+
+  /* ================= search keyboard (كيبورد البحث) =================
+     On phones the keyboard covered the results and its Enter key
+     did nothing useful. Give the search box a «بحث» enter key,
+     stop autocorrect mangling product names, and close the
+     keyboard on Enter so the customer sees the matches.
+     Pure UI: no data, no prices, no orders touched. */
+  /* === search keyboard start === */
+  (function searchKeyboard() {
+    function init() {
+      try {
+        const input = document.getElementById('searchInput');
+        if (!input) return false;
+        if (input.dataset.synergyKeyboard) return true;
+        input.dataset.synergyKeyboard = '1';
+        input.setAttribute('enterkeyhint', 'search');
+        input.setAttribute('autocomplete', 'off');
+        input.setAttribute('autocorrect', 'off');
+        input.setAttribute('autocapitalize', 'off');
+        input.setAttribute('spellcheck', 'false');
+        input.setAttribute('aria-label', 'ابحث عن مادة');
+        input.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            input.blur();
+          }
+        });
+        window.__synergySearchKeyboard = { input };
+        return true;
+      } catch (_) { return true; /* never break the storefront */ }
+    }
+    if (!init()) {
+      let tries = 0;
+      const timer = setInterval(() => {
+        if (init() || ++tries > 20) clearInterval(timer);
+      }, 500);
+    }
+  })();
+  /* === search keyboard end === */
+
+  /* ================= company tab scroll (تبويب الشركة) =================
+     The tabs bar is sticky, so a customer deep in the list could
+     tap a company and stay deep — landing mid-list (or past the
+     end of a short company) instead of on its first items.
+     After a real company-tab tap, jump back to the top of the
+     grid, just under the sticky controls. Only tabs that call
+     selectCompanyTab; rep tools sharing the class are untouched.
+     Pure UI: no data, no prices, no orders touched. */
+  /* === company tab scroll start === */
+  (function companyTabScroll() {
+    try {
+      document.addEventListener('click', (event) => {
+        try {
+          const btn = event.target.closest &&
+            event.target.closest('button.company-tab');
+          if (!btn) return;
+          const handler = btn.getAttribute('onclick') || '';
+          if (!handler.includes('selectCompanyTab')) return;
+          /* Let the page's own handler re-render first. */
+          setTimeout(() => {
+            try {
+              const grid = document.getElementById('productsGrid');
+              if (!grid) return;
+              const controls =
+                document.getElementById('topControlsSection');
+              const offset = 64 + (controls
+                ? controls.getBoundingClientRect().height : 0);
+              const target = Math.max(0,
+                grid.getBoundingClientRect().top +
+                (window.scrollY || 0) - offset - 4);
+              if ((window.scrollY || 0) > target + 8) {
+                window.scrollTo({ top: target, behavior: 'auto' });
+              }
+            } catch (_) { /* never break the storefront */ }
+          }, 60);
+        } catch (_) { /* never break the storefront */ }
+      });
+      window.__synergyTabScroll = true;
+    } catch (_) { /* never break the storefront */ }
+  })();
+  /* === company tab scroll end === */
+
+  /* ================= quantity keypad (خانة الكمية) =================
+     Quantity boxes are type=number with no inputmode, so phones
+     open the full keyboard and typing appends to the existing 0.
+     Give them the numeric keypad and select the current value on
+     focus so typing replaces it. Cards re-render in chunks, so a
+     MutationObserver tags new boxes. Pure UI: no data, prices,
+     exchange rate or orders touched. */
+  /* === quantity keypad start === */
+  (function quantityKeypad() {
+    try {
+      const tag = root => {
+        try {
+          (root.querySelectorAll
+            ? root.querySelectorAll('input.input-qty-box')
+            : []).forEach(el => {
+              if (!el.getAttribute('inputmode')) {
+                el.setAttribute('inputmode', 'decimal');
+              }
+              if (!el.getAttribute('enterkeyhint')) {
+                el.setAttribute('enterkeyhint', 'done');
+              }
+            });
+        } catch (_) { /* never break the storefront */ }
+      };
+      tag(document);
+      new MutationObserver(mutations => {
+        mutations.forEach(m => m.addedNodes.forEach(node => {
+          if (node.nodeType === 1) tag(node);
+        }));
+      }).observe(document.body, { childList: true, subtree: true });
+      document.addEventListener('focusin', event => {
+        try {
+          const el = event.target;
+          if (el && el.classList &&
+              el.classList.contains('input-qty-box')) {
+            setTimeout(() => { try { el.select(); } catch (_) {} }, 0);
+          }
+        } catch (_) { /* never break the storefront */ }
+      });
+      document.addEventListener('keydown', event => {
+        try {
+          const el = event.target;
+          if (event.key === 'Enter' && el && el.classList &&
+              el.classList.contains('input-qty-box')) {
+            event.preventDefault();
+            el.blur();
+          }
+        } catch (_) { /* never break the storefront */ }
+      });
+      window.__synergyQtyKeypad = true;
+    } catch (_) { /* never break the storefront */ }
+  })();
+  /* === quantity keypad end === */
+
+  /* ================= Arabic search retry (بحث عربي) =================
+     Customers often type قهوه for قهوة or حلوي for حلوى and land
+     on «لا توجد قطع مطابقة». Only when a search yields zero
+     results, retry once with the common Arabic spelling variants
+     swapped (word-final ة/ه and ي/ى, hamza forms to ا, ؤ/ئ,
+     Arabic-Indic digits to Latin, diacritics/tatweel dropped).
+     If the retry also finds nothing, the customer's own text is
+     restored exactly. Each typed query is tried at most once, so
+     this can never loop. Pure UI: no data, prices, exchange rate
+     or orders touched. */
+  /* === arabic search retry start === */
+  (function arabicSearchRetry() {
+    try {
+      const tried = new Set();
+      let timer = null;
+      let busy = false;
+      function alternate(query) {
+        let q = String(query || '')
+          .replace(/[ً-ٰٟ]/g, '')
+          .replace(/ـ/g, '')
+          .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+          .replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+          .replace(/[إأآٱ]/g, 'ا')
+          .replace(/ؤ/g, 'و')
+          .replace(/ئ/g, 'ي')
+          .replace(/\s+/g, ' ')
+          .trim();
+        /* One spelling fix at a time: إيتي -> ايتي must not also
+           swap its final ي, or the retry misses too. */
+        if (q !== String(query || '').trim()) return q;
+        q = q.split(' ').map(word => {
+          if (word.endsWith('ة')) return word.slice(0, -1) + 'ه';
+          if (word.endsWith('ه')) return word.slice(0, -1) + 'ة';
+          if (word.endsWith('ى')) return word.slice(0, -1) + 'ي';
+          if (word.endsWith('ي') && word.length > 2) {
+            return word.slice(0, -1) + 'ى';
+          }
+          return word;
+        }).join(' ');
+        return q;
+      }
+      function resultCount() {
+        try {
+          if (typeof currentFilteredItems !== 'undefined' &&
+              Array.isArray(currentFilteredItems)) {
+            return currentFilteredItems.length;
+          }
+        } catch (_) {}
+        return null;
+      }
+      function catalogReady() {
+        try {
+          return typeof currentProducts !== 'undefined' &&
+            Array.isArray(currentProducts) &&
+            currentProducts.length > 0;
+        } catch (_) { return false; }
+      }
+      function rerun(input) {
+        if (window.__synergySearchClear &&
+            typeof window.__synergySearchClear.update === 'function') {
+          window.__synergySearchClear.update();
+        }
+        if (typeof window.onFilterOrSortChanged === 'function') {
+          window.onFilterOrSortChanged(true);
+        } else {
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      function check() {
+        try {
+          if (busy) return;
+          const input = document.getElementById('searchInput');
+          if (!input || !catalogReady()) return;
+          const query = (input.value || '').trim();
+          if (!query || tried.has(query)) return;
+          if (resultCount() !== 0) return;
+          const alt = alternate(query);
+          tried.add(query);
+          if (!alt || alt === query) return;
+          busy = true;
+          input.value = alt;
+          rerun(input);
+          setTimeout(() => {
+            try {
+              /* Restore the customer's text if the retry also
+                 found nothing and they have not typed since. */
+              if (resultCount() === 0 && input.value === alt) {
+                input.value = query;
+                rerun(input);
+              }
+            } catch (_) { /* never break the storefront */ }
+            busy = false;
+          }, 350);
+        } catch (_) { busy = false; }
+      }
+      function schedule() {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(check, 450);
+      }
+      function init() {
+        const input = document.getElementById('searchInput');
+        const grid = document.getElementById('productsGrid');
+        if (!input || !grid) return false;
+        if (input.dataset.synergyArabicRetry) return true;
+        input.dataset.synergyArabicRetry = '1';
+        input.addEventListener('input', schedule);
+        if ('MutationObserver' in window) {
+          new MutationObserver(schedule)
+            .observe(grid, { childList: true });
+        }
+        window.__synergyArabicSearch = { alternate, check };
+        return true;
+      }
+      if (!init()) {
+        let tries = 0;
+        const retry = setInterval(() => {
+          if (init() || ++tries > 20) clearInterval(retry);
+        }, 500);
+      }
+    } catch (_) { /* search retry must never break the storefront */ }
+  })();
+  /* === arabic search retry end === */
+
+  /* ================= company tab reveal (تبويب الشركة) =================
+     On phones the company tabs are one swipeable row, so the tab
+     a customer taps is often half-cut at the edge — after the
+     list re-renders they cannot see which company they picked.
+     If the tapped tab is not fully inside the tabs row, scroll
+     the row (never the page) just enough to reveal it whole.
+     Fully visible tabs do nothing, so there is no jitter.
+     Only tabs that call selectCompanyTab; rep tools sharing
+     the class are untouched. Pure UI: no data, prices,
+     exchange rate or orders touched. */
+  /* === company tab reveal start === */
+  (function companyTabReveal() {
+    try {
+      document.addEventListener('click', (event) => {
+        try {
+          const btn = event.target.closest &&
+            event.target.closest('button.company-tab');
+          if (!btn) return;
+          const handler = btn.getAttribute('onclick') || '';
+          if (!handler.includes('selectCompanyTab')) return;
+          const row = btn.closest('.company-tabs-container');
+          if (!row || row.scrollWidth <= row.clientWidth) return;
+          /* Let the page's own handler mark it active first. */
+          setTimeout(() => {
+            try {
+              const btnRect = btn.getBoundingClientRect();
+              const rowRect = row.getBoundingClientRect();
+              const margin = 8;
+              let delta = 0;
+              if (btnRect.left < rowRect.left + margin) {
+                delta = btnRect.left - (rowRect.left + margin);
+              } else if (btnRect.right > rowRect.right - margin) {
+                delta = btnRect.right - (rowRect.right - margin);
+              }
+              if (!delta) return;
+              const reduceMotion = window.matchMedia &&
+                window.matchMedia(
+                  '(prefers-reduced-motion: reduce)').matches;
+              row.scrollBy({
+                left: delta,
+                behavior: reduceMotion ? 'auto' : 'smooth'
+              });
+            } catch (_) { /* never break the storefront */ }
+          }, 80);
+        } catch (_) { /* never break the storefront */ }
+      });
+      window.__synergyTabReveal = true;
+    } catch (_) { /* never break the storefront */ }
+  })();
+  /* === company tab reveal end === */
+
+  /* ================= record items display (أصناف السجل) =================
+     Owner: «بس افتح الاصناف بالسجل بيطلعو بطريقة بشعة». Opening
+     an order's items in the record showed the full invoice sheet:
+     banner + meta + a 5-column table squeezed on the phone.
+     Display-only restyle scoped to .history-invoice-img-wrap:
+     hide the redundant banner/meta (the card already shows name,
+     date, totals) and turn each table row into a clean stacked
+     line — name, qty badge, unit price, line total aligned.
+     Invoice studio, print and HD image render elsewhere and are
+     untouched. No data, prices, rate or orders touched. */
+  /* === record items display start === */
+  (function recordItemsDisplay() {
+    try {
+      const style = document.createElement('style');
+      style.id = 'synergyRecordItemsStyle';
+      style.textContent = `
+.history-invoice-img-wrap{padding:10px !important;overflow:hidden !important}
+.history-invoice-img-wrap .inv-header-banner,
+.history-invoice-img-wrap .inv-meta-grid{display:none !important}
+.history-invoice-img-wrap .inv-table{display:block !important;width:100% !important;margin:0 !important;font-size:0.9rem !important}
+.history-invoice-img-wrap .inv-table thead{display:none !important}
+.history-invoice-img-wrap .inv-table tbody{display:block !important}
+.history-invoice-img-wrap .inv-table tr{display:grid !important;grid-template-columns:26px 1fr auto;grid-template-areas:"num name total" "num qty unit";column-gap:8px;row-gap:3px;align-items:center;padding:9px 8px;border-bottom:1px solid #e2e8f0;border-radius:10px}
+.history-invoice-img-wrap .inv-table tr:nth-child(even){background:#f8fafc}
+.history-invoice-img-wrap .inv-table tr:last-child{border-bottom:none}
+.history-invoice-img-wrap .inv-table td{display:block !important;border:none !important;background:transparent !important;padding:0 !important;white-space:normal !important;word-break:break-word !important;line-height:1.45 !important}
+.history-invoice-img-wrap .inv-table td:nth-child(1){grid-area:num;align-self:start;text-align:center;font-size:0.78rem;font-weight:800;color:#94a3b8;background:#f1f5f9 !important;border-radius:999px;padding:2px 0 !important}
+.history-invoice-img-wrap .inv-table td:nth-child(2){grid-area:name;font-size:0.92rem}
+.history-invoice-img-wrap .inv-table td:nth-child(3){grid-area:qty;justify-self:start;font-size:0.85rem;font-weight:900;color:#ea580c;background:rgba(255,120,40,0.12) !important;border-radius:999px;padding:1px 10px !important;white-space:nowrap !important}
+.history-invoice-img-wrap .inv-table td:nth-child(4){grid-area:unit;justify-self:end;text-align:left;font-size:0.8rem;font-weight:700;color:#64748b;white-space:nowrap !important;font-variant-numeric:tabular-nums}
+.history-invoice-img-wrap .inv-table td:nth-child(4)::before{content:"القطعة: ";font-weight:700;color:#94a3b8}
+.history-invoice-img-wrap .inv-table td:nth-child(4) div{display:inline !important}
+.history-invoice-img-wrap .inv-table td:nth-child(4) div + div::before{content:" · "}
+.history-invoice-img-wrap .inv-table td:nth-child(5){grid-area:total;justify-self:end;text-align:left;font-size:0.98rem;font-weight:900;color:#059669;white-space:nowrap !important;font-variant-numeric:tabular-nums}
+.history-invoice-img-wrap .inv-table td:nth-child(5) div + div{font-size:0.75rem !important}
+.history-invoice-img-wrap .inv-totals-box{margin-top:10px !important}
+`;
+      (document.head || document.documentElement).appendChild(style);
+      window.__synergyRecordItems = true;
+    } catch (_) { /* never break the storefront */ }
+  })();
+  /* === record items display end === */
+
+  /* ================= invoice image pages (دقة صورة الفاتورة) =================
+     Owner: «بس ابعتها لصورة وتكون كتيرة المواد بتطلع دقة زبالة».
+     One very tall PNG gets crushed by WhatsApp's photo resize
+     (longest side capped), so text turns to mush on long orders.
+     For orders over 14 items, render the same HD canvas then slice
+     it into page-height images at row borders and share/download
+     them as several crisp pages. Short orders keep the original
+     single-image flow untouched. No data/prices/rate/orders. */
+  /* === invoice image pages start === */
+  (function invoiceImagePages() {
+    const PAGE_ITEMS_MIN = 15;
+    function toast(msg) {
+      try { if (typeof showToast === 'function') showToast(msg); }
+      catch (_) {}
+    }
+    function findCutY(canvas, targetY) {
+      /* Nearest full-width row-border line (#cbd5e1) to targetY. */
+      try {
+        const ctx = canvas.getContext('2d');
+        const from = Math.max(0, targetY - 500);
+        const h = Math.min(canvas.height - from, 1000);
+        const data = ctx.getImageData(0, from, canvas.width, h).data;
+        let best = null;
+        for (let y = 0; y < h; y++) {
+          let hit = 0, total = 0;
+          for (let x = 0; x < canvas.width; x += 8) {
+            const i = (y * canvas.width + x) * 4;
+            total++;
+            if (Math.abs(data[i] - 203) < 14 &&
+                Math.abs(data[i + 1] - 213) < 14 &&
+                Math.abs(data[i + 2] - 225) < 14) hit++;
+          }
+          if (total && hit / total > 0.72) {
+            const absY = from + y;
+            if (best === null ||
+                Math.abs(absY - targetY) < Math.abs(best - targetY)) {
+              best = absY;
+            }
+          }
+        }
+        return best;
+      } catch (_) { return null; }
+    }
+    function sliceCanvas(canvas) {
+      const pageH = Math.round(canvas.width * 1.25);
+      if (canvas.height <= pageH * 1.15) return [canvas];
+      const parts = [];
+      let y = 0;
+      while (y < canvas.height) {
+        let end = Math.min(canvas.height, y + pageH);
+        if (end < canvas.height) {
+          const cut = findCutY(canvas, end);
+          if (cut && cut > y + pageH * 0.45) end = cut;
+        }
+        const part = document.createElement('canvas');
+        part.width = canvas.width;
+        part.height = end - y;
+        const pctx = part.getContext('2d');
+        pctx.fillStyle = '#ffffff';
+        pctx.fillRect(0, 0, part.width, part.height);
+        pctx.drawImage(canvas, 0, y, canvas.width, end - y,
+          0, 0, canvas.width, end - y);
+        parts.push(part);
+        y = end;
+      }
+      return parts;
+    }
+    function toBlob(canvas) {
+      return new Promise(resolve => {
+        try {
+          if (canvas.toBlob) {
+            canvas.toBlob(b => resolve(b), 'image/png');
+          } else resolve(null);
+        } catch (_) { resolve(null); }
+      });
+    }
+    async function makePageFiles(ord, opts) {
+      const canvas = await renderInvoiceToCanvasAsync(ord, {
+        phone: opts && opts.phone !== undefined ? opts.phone : '',
+        notes: opts && opts.notes !== undefined ? opts.notes : ''
+      });
+      const parts = sliceCanvas(canvas);
+      const base = (typeof getSanitizedInvoiceFileName === 'function')
+        ? getSanitizedInvoiceFileName('png', ord, true)
+        : 'فاتورة_سينرجي_HD.png';
+      const files = [];
+      for (let i = 0; i < parts.length; i++) {
+        const blob = await toBlob(parts[i]);
+        if (!blob) continue;
+        const name = parts.length > 1
+          ? base.replace(/\.png$/i, '_صفحة' + (i + 1) + '.png')
+          : base;
+        files.push({ blob, file: new File([blob], name,
+          { type: 'image/png' }), name });
+      }
+      return files;
+    }
+    function install() {
+      let ok = true;
+      try {
+        const origShare = window.shareInvoiceImageToWhatsApp;
+        if (typeof origShare === 'function' &&
+            !origShare.__synergyInvoicePages) {
+          const shareWrapper = async function (ord, opts = {}) {
+            if (!ord || !Array.isArray(ord.items) ||
+                ord.items.length < PAGE_ITEMS_MIN ||
+                typeof renderInvoiceToCanvasAsync !== 'function') {
+              return origShare.apply(this, arguments);
+            }
+            try {
+              toast('⏳ جارٍ تجهيز صور الفاتورة بدقة عالية…');
+              const pages = await makePageFiles(ord, opts);
+              if (!pages.length) throw new Error('no pages');
+              const files = pages.map(p => p.file);
+              if (navigator.canShare &&
+                  navigator.canShare({ files })) {
+                try {
+                  await navigator.share({
+                    title: 'فاتورة سينرجي - ' + (ord.name || 'زبون'),
+                    files
+                  });
+                  try { triggerHaptic(25); } catch (_) {}
+                  toast('✅ انبعتت الفاتورة ' + pages.length +
+                    ' صور واضحة');
+                  return;
+                } catch (shareErr) {
+                  if (shareErr && shareErr.name === 'AbortError') {
+                    return;
+                  }
+                }
+              }
+              pages.forEach(p => {
+                try { downloadBlob(p.blob, p.name); } catch (_) {}
+              });
+              const summary = (typeof formatHistoryOrderSummaryText ===
+                'function') ? formatHistoryOrderSummaryText(ord) : '';
+              const phone = (typeof normalizeWhatsAppPhone ===
+                'function')
+                ? normalizeWhatsAppPhone(
+                    opts.phone || opts.fallbackPhone || '') : '';
+              window.open(phone
+                ? 'https://wa.me/' + phone + '?text=' +
+                  encodeURIComponent(summary)
+                : 'https://wa.me/?text=' +
+                  encodeURIComponent(summary),
+                '_blank', 'noopener,noreferrer');
+              toast('🖼️ انحفظت الفاتورة ' + pages.length +
+                ' صور واضحة — أرفقها بالواتساب');
+            } catch (err) {
+              if (err && err.name === 'AbortError') return;
+              return origShare.apply(this, arguments);
+            }
+          };
+          shareWrapper.__synergyInvoicePages = true;
+          window.shareInvoiceImageToWhatsApp = shareWrapper;
+        } else if (typeof origShare !== 'function') ok = false;
+      } catch (_) { ok = false; }
+      try {
+        const origDl = window.downloadHistoryOrderInvoiceImage;
+        if (typeof origDl === 'function' &&
+            !origDl.__synergyInvoicePages) {
+          const dlWrapper = async function (orderId) {
+            let ord = null;
+            try {
+              ord = (typeof ordersHistoryList !== 'undefined' &&
+                Array.isArray(ordersHistoryList))
+                ? ordersHistoryList.find(o =>
+                    String(o.id) === String(orderId)) : null;
+            } catch (_) {}
+            if (!ord || !Array.isArray(ord.items) ||
+                ord.items.length < PAGE_ITEMS_MIN ||
+                typeof renderInvoiceToCanvasAsync !== 'function') {
+              return origDl.apply(this, arguments);
+            }
+            try {
+              toast('⏳ جارٍ تجهيز صور الفاتورة بدقة عالية…');
+              const pages = await makePageFiles(ord, {
+                phone: ord.phone || '', notes: ord.notes || ''
+              });
+              if (!pages.length) throw new Error('no pages');
+              pages.forEach(p => {
+                try { downloadBlob(p.blob, p.name); } catch (_) {}
+              });
+              try { triggerHaptic(22); } catch (_) {}
+              toast('✅ انحفظت الفاتورة ' + pages.length +
+                ' صور واضحة');
+            } catch (_) {
+              return origDl.apply(this, arguments);
+            }
+          };
+          dlWrapper.__synergyInvoicePages = true;
+          window.downloadHistoryOrderInvoiceImage = dlWrapper;
+        } else if (typeof origDl !== 'function') ok = false;
+      } catch (_) { ok = false; }
+      return ok;
+    }
+    let tries = 0;
+    const boot = () => {
+      if (!install() && ++tries < 20) setTimeout(boot, 500);
+      else window.__synergyInvoicePages = true;
+    };
+    boot();
+  })();
+  /* === invoice image pages end === */
+
+  /* ================= how to order (كيف بطلب؟) =================
+     Owner liked the idea («ظريفة فكرت الزر»): a prominent
+     «كيف بطلب؟» pill for customers opening a simple 3-step guide.
+     First visit only: pill shows once (pulsing), then stays hidden. Customer mode
+     only (hidden in rep mode). Pure UI, no data touched. */
+  /* === how to order start === */
+  (function howToOrder() {
+    try {
+      const SEEN_KEY = 'synergy_howto_seen_v1';
+      /* Seen-flag in localStorage AND a cookie: the catalog cache
+         can fill localStorage quota, making setItem throw silently
+         (caught below) so the flag never persisted and the pill
+         reappeared on every load. The cookie is not subject to
+         that quota. Either store counts as seen. */
+      const readSeen = () => {
+        try {
+          if (window.localStorage.getItem(SEEN_KEY)) return true;
+        } catch (_) {}
+        try {
+          return document.cookie.split(';').some(part =>
+            part.trim().indexOf(SEEN_KEY + '=') === 0);
+        } catch (_) { return false; }
+      };
+      const markSeen = () => {
+        try { window.localStorage.setItem(SEEN_KEY, '1'); }
+        catch (_) {}
+        try {
+          document.cookie = SEEN_KEY +
+            '=1; max-age=31536000; path=/; SameSite=Lax';
+        } catch (_) {}
+      };
+      const seenBefore = readSeen();
+      const style = document.createElement('style');
+      style.id = 'synergyHowtoStyle';
+      style.textContent = `
+#synergyHowtoBtn{position:fixed;inset-inline-start:12px;bottom:92px;z-index:95;border:none;border-radius:999px;background:linear-gradient(135deg,#ff7828,#ea580c);color:#fff;font:inherit;font-size:0.92rem;font-weight:900;padding:11px 18px;box-shadow:0 8px 22px rgba(234,88,12,0.45);cursor:pointer;touch-action:manipulation}
+#synergyHowtoBtn:active{transform:scale(0.96)}
+#synergyHowtoBtn.synergy-howto-pulse{animation:synergyHowtoPulse 1.6s ease-in-out infinite}
+@keyframes synergyHowtoPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.07)}}
+@media (prefers-reduced-motion:reduce){#synergyHowtoBtn.synergy-howto-pulse{animation:none}}
+#synergyHowtoOverlay{position:fixed;inset:0;z-index:10003;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,0.72);padding:16px}
+#synergyHowtoPanel{width:min(380px,100%);background:linear-gradient(160deg,#0f172a,#1e293b);color:#f8fafc;border:1px solid rgba(255,120,40,0.45);border-radius:20px;padding:22px 20px;direction:rtl;font-family:inherit;box-shadow:0 18px 50px rgba(0,0,0,0.5)}
+#synergyHowtoPanel h2{font-size:1.2rem;font-weight:900;margin:0 0 16px;text-align:center}
+.synergy-howto-step{display:flex;align-items:center;gap:12px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);border-radius:14px;padding:13px 14px;margin-bottom:10px}
+.synergy-howto-num{flex-shrink:0;width:36px;height:36px;border-radius:999px;background:linear-gradient(135deg,#ff7828,#ea580c);color:#fff;font-weight:900;font-size:1.05rem;display:flex;align-items:center;justify-content:center}
+.synergy-howto-step b{display:block;font-size:1rem}
+.synergy-howto-step span{font-size:0.85rem;color:#cbd5e1}
+#synergyHowtoClose{width:100%;border:none;border-radius:12px;background:linear-gradient(135deg,#ff7828,#ea580c);color:#fff;font:inherit;font-size:1rem;font-weight:900;padding:13px;margin-top:6px;cursor:pointer}
+`;
+      if (seenBefore) {
+        style.textContent +=
+          '\n#synergyHowtoBtn{display:none!important}';
+      }
+      (document.head || document.documentElement).appendChild(style);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'synergyHowtoBtn';
+      btn.textContent = '❓ كيف بطلب؟';
+      btn.setAttribute('aria-label', 'كيف بطلب؟ شرح الطلب بثلاث خطوات');
+      const firstVisit = !seenBefore;
+      if (firstVisit) btn.classList.add('synergy-howto-pulse');
+
+      const overlay = document.createElement('div');
+      overlay.id = 'synergyHowtoOverlay';
+      overlay.innerHTML =
+        '<section id="synergyHowtoPanel" role="dialog" ' +
+        'aria-modal="true" aria-label="كيف بطلب؟">' +
+        '<h2>الطلب سهل، ٣ خطوات 👇</h2>' +
+        '<div class="synergy-howto-step">' +
+        '<div class="synergy-howto-num">١</div><div>' +
+        '<b>🛒 اختر المادة</b>' +
+        '<span>تصفّح الشركات أو ابحث عن المادة يلي بدك ياها</span>' +
+        '</div></div>' +
+        '<div class="synergy-howto-step">' +
+        '<div class="synergy-howto-num">٢</div><div>' +
+        '<b>🔢 حدّد الكمية</b>' +
+        '<span>اكتب الكمية تحت كل مادة، والسعر بيبين بالدولار والليرة</span>' +
+        '</div></div>' +
+        '<div class="synergy-howto-step">' +
+        '<div class="synergy-howto-num">٣</div><div>' +
+        '<b>📤 ابعت الطلب</b>' +
+        '<span>اكبس زر الإرسال تحت، وبيوصلنا طلبك واتساب مباشرة</span>' +
+        '</div></div>' +
+        '<button type="button" id="synergyHowtoClose">' +
+        'يلا نبلّش ✅</button></section>';
+
+      function close() { overlay.style.display = 'none'; }
+      btn.addEventListener('click', () => {
+        overlay.style.display = 'flex';
+        btn.classList.remove('synergy-howto-pulse');
+        markSeen();
+      });
+      overlay.addEventListener('click', event => {
+        if (event.target === overlay) close();
+      });
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') close();
+      });
+
+      function mount() {
+        if (!document.body) return false;
+        if (!document.getElementById('synergyHowtoBtn')) {
+          document.body.appendChild(btn);
+          document.body.appendChild(overlay);
+          const closeBtn =
+            document.getElementById('synergyHowtoClose');
+          if (closeBtn) closeBtn.addEventListener('click', close);
+        }
+        /* Customers only: hide while rep mode is active. */
+        const syncVisibility = () => {
+          let customer = true;
+          try {
+            customer = (typeof isCustomerMode === 'undefined') ||
+              Boolean(isCustomerMode);
+          } catch (_) {}
+          if (customer && firstVisit) {
+            btn.style.removeProperty('display');
+          } else {
+            btn.style.setProperty('display', 'none', 'important');
+          }
+          if (!customer) close();
+        };
+        syncVisibility();
+        /* First visit only: shown this load, hidden from the next. */
+        if (firstVisit) markSeen();
+        setInterval(syncVisibility, 1500);
+        try {
+          new MutationObserver(syncVisibility).observe(
+            document.body, { childList: true });
+        } catch (_) {}
+        window.__synergyHowto = true;
+        return true;
+      }
+      if (!mount()) {
+        let tries = 0;
+        const retry = setInterval(() => {
+          if (mount() || ++tries > 20) clearInterval(retry);
+        }, 500);
+      }
+    } catch (_) { /* never break the storefront */ }
+  })();
+  /* === how to order end === */
+
+  /* ================= recent searches (آخر بحثاتك) =================
+     Repeat customers search the same items every order. Remember
+     the last few successful searches on this device only and
+     show them as tappable chips under the search box while it is
+     empty; one tap re-runs the search, ✕ forgets them all.
+     New customers with no history yet get popular-search chips
+     instead (بحثات شائعة), so a first visit still starts with
+     one tap. Pure UI + localStorage: no data or orders touched. */
+  /* === recent searches start === */
+  (function recentSearches() {
+    const KEY = 'synergyRecentSearches';
+    function load() {
+      try {
+        const list = JSON.parse(window.localStorage.getItem(KEY) || '[]');
+        return Array.isArray(list)
+          ? list.filter(s => typeof s === 'string' && s.trim()).slice(0, 5)
+          : [];
+      } catch (_) { return []; }
+    }
+    function save(list) {
+      try { window.localStorage.setItem(KEY, JSON.stringify(list)); }
+      catch (_) {}
+    }
+    function init() {
+      try {
+        const input = document.getElementById('searchInput');
+        if (!input) return false;
+        if (document.getElementById('synergyRecentSearches')) return true;
+        const row = input.closest('.search-and-sort-row') ||
+          input.parentElement;
+        if (!row || !row.parentElement) return false;
+        const style = document.createElement('style');
+        style.id = 'synergyRecentSearchStyles';
+        style.textContent =
+          '#synergyRecentSearches{display:none;flex-wrap:wrap;gap:6px;' +
+          'align-items:center;padding:4px 4px 0}' +
+          '#synergyRecentSearches.synergy-recent-show{display:flex}' +
+          '#synergyRecentSearches .synergy-recent-label{' +
+          'font-size:0.75rem;font-weight:700;color:var(--text-muted,#888)}' +
+          '#synergyRecentSearches button{border:1px solid ' +
+          'rgba(234,88,12,0.35);background:rgba(255,120,40,0.10);' +
+          'color:#ea580c;border-radius:999px;padding:5px 12px;' +
+          'font-size:0.82rem;font-weight:800;cursor:pointer;' +
+          'min-height:32px;max-width:100%;overflow:hidden;' +
+          'text-overflow:ellipsis;white-space:nowrap}' +
+          '#synergyRecentSearches .synergy-recent-clear{' +
+          'border:none;background:none;color:var(--text-muted,#888);' +
+          'padding:5px 6px}';
+        document.head.appendChild(style);
+        const box = document.createElement('div');
+        box.id = 'synergyRecentSearches';
+        const count = document.getElementById('synergyResultCount');
+        if (count && count.parentElement === row.parentElement) {
+          row.parentElement.insertBefore(box, count.nextSibling);
+        } else {
+          row.parentElement.insertBefore(box, row.nextSibling);
+        }
+        const POPULAR = ['قهوة', 'علكة', 'كاستانيا',
+          'بسكويت', 'مينتوس', 'شوكولا'];
+        function render() {
+          const list = load();
+          const empty = !(input.value && input.value.trim());
+          const popular = list.length === 0;
+          const terms = popular ? POPULAR : list;
+          box.textContent = '';
+          box.classList.toggle('synergy-recent-show', empty);
+          if (!empty) return;
+          const label = document.createElement('span');
+          label.className = 'synergy-recent-label';
+          label.textContent = popular
+            ? '🔥 بحثات شائعة:' : '🕘 آخر بحثاتك:';
+          box.appendChild(label);
+          terms.forEach(term => {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.textContent = term;
+            chip.setAttribute('aria-label', 'ابحث عن ' + term);
+            chip.addEventListener('click', () => {
+              input.value = term;
+              if (window.__synergySearchClear &&
+                  typeof window.__synergySearchClear.update === 'function') {
+                window.__synergySearchClear.update();
+              }
+              if (typeof window.onFilterOrSortChanged === 'function') {
+                window.onFilterOrSortChanged(true);
+              } else {
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+              render();
+            });
+            box.appendChild(chip);
+          });
+          if (!popular) {
+            const clear = document.createElement('button');
+            clear.type = 'button';
+            clear.className = 'synergy-recent-clear';
+            clear.textContent = '✕ مسح';
+            clear.setAttribute('aria-label', 'مسح آخر البحثات');
+            clear.addEventListener('click', () => { save([]); render(); });
+            box.appendChild(clear);
+          }
+        }
+        let timer = null;
+        input.addEventListener('input', () => {
+          render();
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => {
+            try {
+              const term = (input.value || '').trim().slice(0, 40);
+              if (term.length < 2) return;
+              let found = true;
+              try {
+                if (typeof currentFilteredItems !== 'undefined' &&
+                    Array.isArray(currentFilteredItems)) {
+                  found = currentFilteredItems.length > 0;
+                }
+              } catch (_) {}
+              if (!found) return;
+              const list = load().filter(s =>
+                s.toLowerCase() !== term.toLowerCase());
+              list.unshift(term);
+              save(list.slice(0, 5));
+            } catch (_) {}
+          }, 1500);
+        });
+        input.addEventListener('focus', render);
+        render();
+        window.__synergyRecentSearches = { render, load };
+        return true;
+      } catch (_) { return true; /* never break the storefront */ }
+    }
+    if (!init()) {
+      let tries = 0;
+      const retry = setInterval(() => {
+        if (init() || ++tries > 20) clearInterval(retry);
+      }, 500);
+    }
+  })();
+  /* === recent searches end === */
+
+  /* ================= stepper tap feedback =================
+     Quantity steppers are the most-tapped controls in the
+     catalog. Give each tap instant visible press feedback and,
+     on phones that support it, a tiny haptic tick, so the
+     customer feels the quantity change registered. Pure UI:
+     no quantities, prices or orders are touched here. */
+  /* === stepper tap feedback start === */
+  (function stepperTapFeedback() {
+    try {
+      const style = document.createElement('style');
+      style.id = 'synergyStepperTapStyles';
+      style.textContent =
+        '.btn-stepper,.btn-qty-step{transition:transform 0.08s ease}' +
+        '.btn-stepper:active,.btn-qty-step:active{' +
+        'transform:scale(0.88)}' +
+        '@media (prefers-reduced-motion: reduce){' +
+        '.btn-stepper,.btn-qty-step{transition:none}' +
+        '.btn-stepper:active,.btn-qty-step:active{transform:none}}';
+      document.head.appendChild(style);
+      document.addEventListener('pointerdown', event => {
+        try {
+          const btn = event.target && event.target.closest &&
+            event.target.closest('.btn-stepper,.btn-qty-step');
+          if (btn && navigator.vibrate) navigator.vibrate(8);
+        } catch (_) {}
+      }, { capture: true, passive: true });
+      window.__synergyStepperTapFeedback = true;
+    } catch (_) { /* never break the storefront */ }
+  })();
+  /* === stepper tap feedback end === */
+
+  /* ================= Chrome hint (جرّبه بجوجل كروم) =================
+     Owner: customers where the site hangs should be told to try
+     Google Chrome, and forced to Chrome if possible. A web page
+     cannot force-exit WhatsApp's in-app browser reliably, but on
+     Android auto-redirects via intent:// to Chrome (no button).
+     Small dismissible hint under the search row, customers only.
+     Pure UI: no data or orders touched. */
+  /* === chrome hint start === */
+  (function chromeHint() {
+    try {
+      const KEY = 'synergy_chrome_hint_dismissed_v1';
+      try { if (window.localStorage.getItem(KEY)) return; } catch (_) {}
+      const ua = navigator.userAgent || '';
+      const isAndroid = /Android/i.test(ua);
+      const inApp = /FBAN|FBAV|Instagram|WhatsApp|Line\/|MicroMessenger/i.test(ua);
+      const otherBrowser = /SamsungBrowser|EdgA|OPR\/|YaBrowser|MiuiBrowser/i.test(ua);
+      const isChrome = /Chrome\/\d+/i.test(ua) && !inApp && !otherBrowser;
+      /* Auto-open in Chrome on Android non-Chrome browsers (owner:
+         «مو زر»). WhatsApp in-app may block intent links, so the
+         note below stays as fallback. Guarded against loops: one
+         attempt per session, and at most once a day on this device
+         if Chrome is missing/blocked and we land back here. */
+      if (isAndroid && !isChrome) {
+        try {
+          const TRY_KEY = 'synergy_chrome_redirect_try_v1';
+          const last = Number(window.localStorage.getItem(TRY_KEY) || 0);
+          const triedSession =
+            window.sessionStorage.getItem(TRY_KEY) === '1';
+          if (!triedSession && Date.now() - last > 86400000) {
+            window.sessionStorage.setItem(TRY_KEY, '1');
+            window.localStorage.setItem(TRY_KEY, String(Date.now()));
+            const target = window.location.href.split('#')[0];
+            const noScheme = target.replace(/^https?:\/\//i, '');
+            window.location.href = 'intent://' + noScheme +
+              '#Intent;scheme=https;package=com.android.chrome;' +
+              'S.browser_fallback_url=' +
+              encodeURIComponent(target) + ';end';
+          }
+        } catch (_) {}
+      }
+      function init() {
+        try {
+          const input = document.getElementById('searchInput');
+          if (!input) return false;
+          if (document.getElementById('synergyChromeHint')) return true;
+          const row = input.closest('.search-and-sort-row') || input.parentElement;
+          if (!row || !row.parentElement) return false;
+          const style = document.createElement('style');
+          style.id = 'synergyChromeHintStyles';
+          style.textContent =
+            '#synergyChromeHint{display:flex;flex-wrap:wrap;gap:6px;' +
+            'align-items:center;padding:6px 4px 0;font-size:0.78rem;' +
+            'font-weight:700;color:var(--text-muted,#888)}' +
+            '#synergyChromeHint button{border:none;background:none;' +
+            'color:var(--text-muted,#888);padding:5px 6px;cursor:pointer;' +
+            'font:inherit}';
+          document.head.appendChild(style);
+          const box = document.createElement('div');
+          box.id = 'synergyChromeHint';
+          const text = document.createElement('span');
+          text.textContent = '💡 إذا علّق الموقع عندك، جرّبه بجوجل كروم';
+          box.appendChild(text);
+          const dismiss = document.createElement('button');
+          dismiss.type = 'button';
+          dismiss.textContent = '✕';
+          dismiss.setAttribute('aria-label', 'إخفاء التنبيه');
+          dismiss.addEventListener('click', () => {
+            box.style.display = 'none';
+            try { window.localStorage.setItem(KEY, '1'); } catch (_) {}
+          });
+          box.appendChild(dismiss);
+          const recent = document.getElementById('synergyRecentSearches');
+          if (recent && recent.parentElement === row.parentElement) {
+            row.parentElement.insertBefore(box, recent.nextSibling);
+          } else {
+            row.parentElement.insertBefore(box, row.nextSibling);
+          }
+          const syncVisibility = () => {
+            let customer = true;
+            try {
+              customer = (typeof isCustomerMode === 'undefined') ||
+                Boolean(isCustomerMode);
+            } catch (_) {}
+            if (box.style.display !== 'none' || customer) {
+              box.style.display = customer ? '' : 'none';
+            }
+          };
+          syncVisibility();
+          setInterval(syncVisibility, 1500);
+          window.__synergyChromeHint = true;
+          return true;
+        } catch (_) { return true; }
+      }
+      if (!init()) {
+        let tries = 0;
+        const retry = setInterval(() => {
+          if (init() || ++tries > 20) clearInterval(retry);
+        }, 500);
+      }
+    } catch (_) { /* never break the storefront */ }
+  })();
+  /* === chrome hint end === */
+
+  /* ================= end of catalog (آخر المواد) =================
+     A customer who scrolled to the end of the list (or of a
+     filtered result) used to hit a dead end. Give that spot a
+     clear next step: search by name, or share the site with
+     another customer. Pure UI: no data or orders touched, and
+     the share button reuses the existing share control. */
+  /* === end of catalog start === */
+  (function endOfCatalog() {
+    function init() {
+      try {
+        const grid = document.getElementById('productsGrid');
+        if (!grid || !grid.parentElement) return false;
+        if (document.getElementById('synergyCatalogEnd')) return true;
+        const style = document.createElement('style');
+        style.id = 'synergyCatalogEndStyles';
+        style.textContent =
+          '#synergyCatalogEnd{margin:18px 10px 96px;padding:18px 14px;' +
+          'text-align:center;border:1px solid rgba(234,88,12,0.35);' +
+          'background:rgba(255,120,40,0.08);border-radius:16px}' +
+          '#synergyCatalogEnd .synergy-end-title{font-size:1rem;' +
+          'font-weight:900;margin-bottom:6px}' +
+          '#synergyCatalogEnd .synergy-end-sub{font-size:0.85rem;' +
+          'font-weight:700;color:var(--text-muted,#888);' +
+          'margin-bottom:14px;line-height:1.6}' +
+          '#synergyCatalogEnd .synergy-end-actions{display:flex;' +
+          'flex-wrap:wrap;gap:8px;justify-content:center}' +
+          '#synergyCatalogEnd button{border:1px solid ' +
+          'rgba(234,88,12,0.45);background:rgba(255,120,40,0.12);' +
+          'color:#ea580c;border-radius:999px;padding:10px 18px;' +
+          'font-size:0.9rem;font-weight:900;cursor:pointer;' +
+          'min-height:44px;font-family:inherit}';
+        document.head.appendChild(style);
+        const box = document.createElement('section');
+        box.id = 'synergyCatalogEnd';
+        box.setAttribute('aria-label', 'نهاية المواد المعروضة');
+        const title = document.createElement('div');
+        title.className = 'synergy-end-title';
+        title.textContent = 'وصلت لآخر المواد المعروضة ✅';
+        box.appendChild(title);
+        const sub = document.createElement('div');
+        sub.className = 'synergy-end-sub';
+        sub.textContent = 'ما لقيت اللي بدك ياه؟ ابحث بالاسم، ' +
+          'أو شارك الموقع مع زبون تاني.';
+        box.appendChild(sub);
+        const actions = document.createElement('div');
+        actions.className = 'synergy-end-actions';
+        const searchBtn = document.createElement('button');
+        searchBtn.type = 'button';
+        searchBtn.textContent = '🔍 ابحث عن مادة';
+        searchBtn.addEventListener('click', () => {
+          try {
+            const input = document.getElementById('searchInput');
+            if (input) {
+              input.scrollIntoView({ block: 'center' });
+              input.focus({ preventScroll: true });
+            } else {
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          } catch (_) {}
+        });
+        actions.appendChild(searchBtn);
+        const shareBtn = document.createElement('button');
+        shareBtn.type = 'button';
+        shareBtn.textContent = '📤 شارك الموقع';
+        shareBtn.addEventListener('click', () => {
+          try {
+            const existing =
+              document.getElementById('synergyShareBtn');
+            if (existing) { existing.click(); return; }
+            const url = window.location.href.split('#')[0];
+            if (navigator.share) {
+              navigator.share({
+                title: 'سينرجي للتوزيع', url
+              }).catch(() => {});
+            } else if (navigator.clipboard) {
+              navigator.clipboard.writeText(url).then(() => {
+                sub.textContent = '✅ اننسخ رابط الموقع';
+              }).catch(() => {});
+            }
+          } catch (_) {}
+        });
+        actions.appendChild(shareBtn);
+        box.appendChild(actions);
+        grid.parentElement.insertBefore(box, grid.nextSibling);
+        const syncVisibility = () => {
+          try {
+            box.style.display =
+              grid.querySelector('.product-card') ? '' : 'none';
+          } catch (_) {}
+        };
+        syncVisibility();
+        setInterval(syncVisibility, 1500);
+        window.__synergyCatalogEnd = true;
+        return true;
+      } catch (_) { return true; /* never break the storefront */ }
+    }
+    if (!init()) {
+      let tries = 0;
+      const retry = setInterval(() => {
+        if (init() || ++tries > 20) clearInterval(retry);
+      }, 500);
+    }
+  })();
+  /* === end of catalog end === */
+
+  /* ================= net notice (تنبيه النت) =================
+     In the market the connection drops mid-order and the customer
+     cannot tell whether the site froze or the net did. A small
+     pill (taps pass through it) says the net is out and work can
+     continue — orders and edits already queue on-device and sync
+     when it returns — then confirms «رجع النت» briefly on
+     reconnect. Pure UI: no data, prices, rate or orders touched. */
+  /* === net notice start === */
+  (function netNotice() {
+    try {
+      if (document.getElementById('synergyNetNotice')) return;
+      const style = document.createElement('style');
+      style.id = 'synergyNetNoticeStyles';
+      style.textContent =
+        '#synergyNetNotice{position:fixed;left:50%;' +
+        'transform:translateX(-50%) translateY(16px);' +
+        'bottom:calc(env(safe-area-inset-bottom,0px) + 148px);' +
+        'z-index:9000;max-width:92vw;width:max-content;' +
+        'padding:10px 16px;border-radius:999px;' +
+        'background:#111827;color:#fff;font-size:0.85rem;' +
+        'font-weight:800;line-height:1.5;text-align:center;' +
+        'border:1px solid rgba(255,120,40,0.65);' +
+        'box-shadow:0 10px 28px rgba(2,6,23,0.45);' +
+        'opacity:0;pointer-events:none;' +
+        'transition:opacity 0.25s ease,transform 0.25s ease}' +
+        '#synergyNetNotice.show{opacity:1;' +
+        'transform:translateX(-50%) translateY(0)}' +
+        '#synergyNetNotice.online{border-color:' +
+        'rgba(16,185,129,0.7)}';
+      document.head.appendChild(style);
+      const pill = document.createElement('div');
+      pill.id = 'synergyNetNotice';
+      pill.setAttribute('role', 'status');
+      pill.setAttribute('aria-live', 'polite');
+      document.body.appendChild(pill);
+      let hideTimer = null;
+      let wasOffline = false;
+      const showOffline = () => {
+        try {
+          wasOffline = true;
+          if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+          pill.classList.remove('online');
+          pill.textContent = '📴 انقطع النت — فيك تكمل تصفح ' +
+            'وتجهيز طلبك، وكلشي بينزامن بس يرجع النت';
+          pill.classList.add('show');
+        } catch (_) {}
+      };
+      const showOnline = () => {
+        try {
+          if (!wasOffline) return;
+          wasOffline = false;
+          pill.classList.add('online');
+          pill.textContent = '✅ رجع النت';
+          pill.classList.add('show');
+          if (hideTimer) clearTimeout(hideTimer);
+          hideTimer = setTimeout(() => {
+            pill.classList.remove('show');
+          }, 2500);
+        } catch (_) {}
+      };
+      window.addEventListener('offline', showOffline);
+      window.addEventListener('online', showOnline);
+      if (navigator.onLine === false) showOffline();
+      window.__synergyNetNotice = { showOffline, showOnline };
+    } catch (_) { /* never break the storefront */ }
+  })();
+  /* === net notice end === */
+
+  showSession();
+})();
+
+/* === customer visibility guard start === */
+// Customer visibility guard for the Synergy catalog.
+//
+// Products flagged `isHidden` must never be shown to customers: not in
+// the catalog grid, search results, or company tabs. The full product
+// list stays in memory untouched, because rep mode (after Supabase
+// admin login) and admin.html still need to see, unhide, and publish
+// hidden products. Deleting them from the loaded data would make a
+// later rep auto-publish erase them from the cloud catalog, so this
+// guard only swaps in a visible-only list for the duration of each
+// customer render and restores the full list immediately after.
+(function () {
+  'use strict';
+  if (window.__synergyCustomerVisibilityGuard) return;
+  window.__synergyCustomerVisibilityGuard = true;
+
+  var SESSION_KEYS = [
+    'synergy_admin_session',
+    'synergy_supabase_admin_session_v1'
+  ];
+
+  function sessionExpiryMs(session) {
+    if (!session || typeof session !== 'object') return 0;
+    if (Number(session.expires_at) > 0) {
+      return Number(session.expires_at) * 1000;
+    }
+    var token = session.access_token;
+    if (typeof token !== 'string') return 0;
+    var parts = token.split('.');
+    if (parts.length !== 3) return 0;
+    try {
+      var payload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (payload.length % 4) payload += '=';
+      var claims = JSON.parse(window.atob(payload));
+      return Number(claims.exp) > 0 ? Number(claims.exp) * 1000 : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function hasValidRepSession() {
+    var storages = [];
+    try { storages.push(window.localStorage); } catch (_) {}
+    try { storages.push(window.sessionStorage); } catch (_) {}
+    for (var s = 0; s < storages.length; s++) {
+      for (var k = 0; k < SESSION_KEYS.length; k++) {
+        try {
+          var raw = storages[s].getItem(SESSION_KEYS[k]);
+          if (!raw) continue;
+          var session = JSON.parse(raw);
+          if (!session || !session.access_token) continue;
+          var expiry = sessionExpiryMs(session);
+          // Remembered session: access token expires ~1h, but the
+          // refresh token keeps the owner logged in offline and is
+          // refreshed when net returns. repViewing() also requires
+          // rep mode actually on (isCustomerMode false), which only
+          // the stored-session restore/login path sets — a customer
+          // device without a session never reaches it.
+          if (session.refresh_token) return true;
+          if (!expiry || expiry > Date.now() - 5 * 60 * 1000) return true;
+        } catch (_) {}
+      }
+    }
+    return false;
+  }
+
+  // Rep viewing = verified rep mode is active in this page. The sync
+  // layer flips the page's `isCustomerMode` off only after Supabase
+  // admin verification, so a customer can never reach this state by
+  // editing local storage alone.
+  function repViewing() {
+    try {
+      return hasValidRepSession() &&
+        typeof isCustomerMode !== 'undefined' &&
+        isCustomerMode === false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Force-visible override (2026-12-15): عيسى confirmed from the stock
+  // report that these 3 products are in stock and approved returning
+  // them from hiding («رجّع التلاتة من الإخفاء»). Their cloud records
+  // still carry isHidden=true (no admin write from here), so customer
+  // render/search treats exactly these ids as visible. Reversible:
+  // delete this list (or unhide them in admin and delete it). The
+  // other hidden products stay hidden.
+  // 2026-12-17: عيسى قال «لا تخلي شي ظاهر إجباري» — list emptied
+  // (داريلو + بيكتول ليمون/نعنع removed). Visibility now follows
+  // the cloud isHidden flag only; داريلو is force-hidden below.
+  var FORCE_VISIBLE_IDS = {};
+
+  // Force-hidden override (2026-12-16): عيسى confirmed blue سمينت
+  // must not show to customers on any device («سمنت الزرقة لسه
+  // طالعة عالتاب»). Both variants are already isHidden=true in
+  // the cloud; this guard also covers stale device caches whose
+  // local copy predates the hide. Admin/rep still see them (this
+  // filter only runs in customer view). Reversible: delete list.
+  var FORCE_HIDDEN_IDS = {
+    '1795526297792': true, // ايتي داريلو ويفر شوكلا داكنة 50غ — عيسى 2026-12-17 «نفّذ إخفاء داريلو» (cloud flag still false)
+    '1795182691805_1': true, // سمينت عبوة معدن - بالنعناع الازرق
+    '1796233063226_1': true  // سمينت عبوة بلاستيك ضغط - بالنعناع الازرق
+  };
+
+  function visibleOnly(products) {
+    var out = [];
+    (Array.isArray(products) ? products : []).forEach(function (p) {
+      if (!p) return;
+      if (FORCE_HIDDEN_IDS[String(p.id)]) return;
+      if (!p.isHidden) { out.push(p); return; }
+      if (FORCE_VISIBLE_IDS[String(p.id)]) {
+        // Copy with isHidden cleared so no «🙈 مخفية» badge renders
+        // (and the purge below does not remove the card). The full
+        // list in memory is never mutated.
+        var copy = {};
+        for (var k in p) copy[k] = p[k];
+        copy.isHidden = false;
+        out.push(copy);
+      }
+    });
+    return out;
+  }
+
+  // Added flavors (2026-12-15): عيسى approved adding the 8 new أحب
+  // 415غ flavors from the stock report («ضيفون ك نكهات»). No admin
+  // write path from here, so they are cloned from the existing
+  // sibling products (أحب قطتي دجاج 246_0 / أحب كلبي عجل 246_1) with
+  // identical price/pack/category/brand/image, stable ids, and
+  // injected into the full list before every render so search,
+  // counter and cart work like the siblings. A later rep publish
+  // writes them into the cloud catalog as regular products.
+  // Reversible: remove this block (and, if already rep-published,
+  // delete/hide them in admin).
+  var AHAB_FLAVORS = [
+    ['ahab-cat-turkey-kidney-415', '246_0', 'أحب قطتي (حبش وكلى)', 182.01],
+    ['ahab-cat-lamb-415', '246_0', 'أحب قطتي (خروف)', 182.02],
+    ['ahab-cat-beef-415', '246_0', 'أحب قطتي (عجل)', 182.03],
+    ['ahab-cat-fish-415', '246_0', 'أحب قطتي (سمك)', 182.04],
+    ['ahab-cat-tuna-415', '246_0', 'أحب قطتي (تونا)', 182.05],
+    ['ahab-dog-lamb-415', '246_1', 'أحب كلبي (خروف)', 183.01],
+    ['ahab-dog-chicken-415', '246_1', 'أحب كلبي (دجاج)', 183.02],
+    ['ahab-dog-turkey-415', '246_1', 'أحب كلبي (حبش)', 183.03]
+  ];
+
+  // Name spelling unification (2026-12-15): عيسى approved fixing
+  // product names («الاسماء زبطها»); prices untouched. Display-name
+  // override only — ids, pack sizes, flavors and prices unchanged.
+  // Applied in place before every render so cards, search, counter,
+  // cart and order text all use the corrected spelling; a later rep
+  // publish persists it to the cloud. Idempotent and reversible:
+  // remove this block (cloud names stay as they were until a publish).
+  function fixProductName(name) {
+    if (typeof name !== 'string') return name;
+    var n = name.replace(/\s+/g, ' ').trim();
+    n = n.replace(/شوكلة/g, 'شوكولا').replace(/شوكلا/g, 'شوكولا');
+    n = n.replace(/بالوز(?![\u0600-\u06FF])/g, 'باللوز');
+    n = n.replace(/(^|\s)ايتي(?=\s|\/|$)/g, '$1إيتي');
+    n = n.replace(/(^|\s)اركو(?=\s|\/|$)/g, '$1أركو');
+    n = n.replace(/النعنع/g, 'النعناع')
+         .replace(/بالنعنع/g, 'بالنعناع')
+         .replace(/(^|[^\u0600-\u06FF])نعنع(?![\u0600-\u06FF])/g, '$1نعناع');
+    n = n.replace(/\s+\.+\s+/g, ' ')
+         .replace(/-\s*-\s*/g, '- ')
+         .replace(/-\s*\.\s*/g, '- ')
+         .replace(/\s+/g, ' ').trim();
+    return n;
+  }
+
+  function fixProductNames(products) {
+    if (!Array.isArray(products)) return;
+    products.forEach(function (p) {
+      if (!p || String(p.id).indexOf('ahab-') === 0) return;
+      if (typeof p.name === 'string') p.name = fixProductName(p.name);
+      if (typeof p._srcFlavor === 'string') {
+        p._srcFlavor = fixProductName(p._srcFlavor);
+      }
+    });
+  }
+
+  // Search synonyms: customers typing the old spelling (شوكلا، نعنع،
+  // ايتي، اركو، بالوز) still find the corrected names.
+  function normalizeSearchQuery(q) {
+    if (typeof q !== 'string') return q;
+    return q.replace(/شوكلة/g, 'شوكولا')
+            .replace(/شوكلا/g, 'شوكولا')
+            .replace(/بالوز/g, 'باللوز')
+            .replace(/ايتي/g, 'إيتي')
+            .replace(/اركو/g, 'أركو')
+            .replace(/النعنع/g, 'النعناع')
+            .replace(/بالنعنع/g, 'بالنعناع')
+            .replace(/نعنع/g, 'نعناع');
+  }
+
+  function wrapSearch() {
+    try {
+      var original = window.onFilterOrSortChanged;
+      if (typeof original !== 'function') return false;
+      if (original.__synergyNameSearch) return true;
+      var wrapper = function () {
+        var result = original.apply(this, arguments);
+        try {
+          if (typeof searchQuery !== 'undefined' &&
+              typeof searchQuery === 'string') {
+            var normalized = normalizeSearchQuery(searchQuery);
+            if (normalized !== searchQuery) {
+              searchQuery = normalized;
+              if (typeof renderCatalog === 'function') renderCatalog();
+            }
+          }
+        } catch (_) {}
+        return result;
+      };
+      wrapper.__synergyNameSearch = true;
+      window.onFilterOrSortChanged = wrapper;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function ensureAhabFlavors(products) {
+    if (!Array.isArray(products) || !products.length) return;
+    AHAB_FLAVORS.forEach(function (def) {
+      var id = def[0], templateId = def[1], flavor = def[2];
+      var name = 'طعام حيوانات / قطع لحم علبة تنك 415 غ - ' + flavor;
+      var exists = products.some(function (p) {
+        return p && (String(p.id) === id || p.name === name);
+      });
+      if (exists) return;
+      var template = null;
+      for (var i = 0; i < products.length; i++) {
+        if (products[i] && String(products[i].id) === templateId) {
+          template = products[i];
+          break;
+        }
+      }
+      if (!template) return;
+      var clone = JSON.parse(JSON.stringify(template));
+      clone.id = id;
+      clone.name = name;
+      clone._srcFlavor = flavor;
+      clone.sortOrder = def[3];
+      clone.isHidden = false;
+      clone.orderedQty = 0;
+      clone.selectedFlavor = null;
+      clone.flavorQuantities = {};
+      products.push(clone);
+    });
+  }
+
+  function withVisibleOnly(fn, thisArg, args) {
+    try {
+      if (typeof currentProducts !== 'undefined' &&
+          Array.isArray(currentProducts)) {
+        fixProductNames(currentProducts);
+        ensureAhabFlavors(currentProducts);
+      }
+    } catch (_) {}
+    if (repViewing()) return fn.apply(thisArg, args);
+    try {
+      if (typeof isCustomerMode !== 'undefined') isCustomerMode = true;
+    } catch (_) {}
+    var full = null;
+    try {
+      if (typeof currentProducts !== 'undefined' &&
+          Array.isArray(currentProducts)) {
+        full = currentProducts;
+        currentProducts = visibleOnly(full);
+      }
+    } catch (_) {}
+    try {
+      return fn.apply(thisArg, args);
+    } finally {
+      if (full) {
+        try { currentProducts = full; } catch (_) {}
+      }
+    }
+  }
+
+  function wrap(name) {
+    try {
+      var original = window[name];
+      if (typeof original !== 'function') return false;
+      if (original.__customerVisibilityGuard) return true;
+      var wrapper = function () {
+        return withVisibleOnly(original, this, arguments);
+      };
+      wrapper.__customerVisibilityGuard = true;
+      window[name] = wrapper;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Belt and braces: if a hidden card was rendered before this guard
+  // installed (or by a code path that bypasses renderCatalog), remove
+  // it from the customer DOM. Rep viewing is never touched.
+  function purgeHiddenCards() {
+    if (repViewing() || !document.body) return;
+    var badges = document.querySelectorAll(
+      '.hidden-status-pill, .badge-hidden, .is-hidden-card'
+    );
+    badges.forEach(function (badge) {
+      var card = badge.closest
+        ? badge.closest('.product-card') || badge
+        : badge;
+      if (card && card.parentNode) card.parentNode.removeChild(card);
+    });
+    var cards = document.querySelectorAll('.product-card');
+    cards.forEach(function (card) {
+      if (card.textContent &&
+          card.textContent.indexOf('🙈 مخفية') !== -1 &&
+          card.parentNode) {
+        card.parentNode.removeChild(card);
+      }
+    });
+  }
+
+  var purgeQueued = false;
+  function queuePurge() {
+    if (purgeQueued) return;
+    purgeQueued = true;
+    window.setTimeout(function () {
+      purgeQueued = false;
+      purgeHiddenCards();
+    }, 50);
+  }
+
+  function enforceCustomerView() {
+    if (repViewing()) return;
+    try {
+      if (typeof isCustomerMode !== 'undefined') isCustomerMode = true;
+    } catch (_) {}
+    try {
+      if (typeof buildCompanyTabs === 'function') buildCompanyTabs();
+    } catch (_) {}
+    try {
+      if (typeof renderCatalog === 'function') renderCatalog();
+    } catch (_) {}
+    queuePurge();
+  }
+
+  var tries = 0;
+  var installTimer = window.setInterval(function () {
+    tries += 1;
+    var a = wrap('renderCatalog');
+    var b = wrap('buildCompanyTabs');
+    var c = wrapSearch();
+    if ((a && b && c) || tries > 120) {
+      window.clearInterval(installTimer);
+      // Re-render once the catalog data is present so any hidden
+      // cards from the first paint disappear for customers.
+      var dataTries = 0;
+      var dataTimer = window.setInterval(function () {
+        dataTries += 1;
+        var ready = false;
+        try {
+          ready = typeof currentProducts !== 'undefined' &&
+            Array.isArray(currentProducts) && currentProducts.length > 0;
+        } catch (_) {}
+        if (ready || dataTries > 60) {
+          window.clearInterval(dataTimer);
+          if (ready) enforceCustomerView();
+        }
+      }, 250);
+    }
+  }, 250);
+
+  try {
+    if (window.MutationObserver && document.body) {
+      new MutationObserver(queuePurge).observe(document.body, {
+        childList: true,
+        subtree: true
+      });
+    } else if (window.MutationObserver) {
+      document.addEventListener('DOMContentLoaded', function () {
+        new MutationObserver(queuePurge).observe(document.body, {
+          childList: true,
+          subtree: true
+        });
+        queuePurge();
+      });
+    }
+  } catch (_) {}
+
+  // Exposed for local logic tests; harmless in production.
+  window.__synergyCustomerVisibility = {
+    visibleOnly: visibleOnly,
+    repViewing: repViewing,
+    hasValidRepSession: hasValidRepSession
+  };
+})();
+/* === customer visibility guard end === */
+
+/* === no plus-one-box button guard start === */
+// رنا's UI note: remove the «+1 علبة» button from item cards and the
+// item-details lightbox; keep only the quantity counter (+/−), with
+// the stepper buttons fixed/stable so they do not move when tapped.
+// The current catalog template already renders only the stepper, but
+// older published snapshots created a card min/box button
+// (id="card-min-btn-*", label like "+12 (العلبة)"). This guard removes
+// any such button wherever it appears (cards + lightbox) and pins the
+// stepper buttons to a fixed size so tapping never shifts layout.
+// It never touches the +/− counter itself or price columns.
+(function () {
+  'use strict';
+  if (window.__synergyNoPlusOneBoxGuard) return;
+  window.__synergyNoPlusOneBoxGuard = true;
+
+  var BOX_BUTTON_TEXT = /^\+\s*\d+\s*\(\s*(العلبة|الطرد|الرزمة|الكيس)\s*\)$/;
+  var PLUS_ONE_BOX_TEXT = /^\+\s*1\s*(علبة|طرد|رزمة|كيس)$/;
+
+  function isPlusOneBoxButton(el) {
+    if (!el || el.tagName !== 'BUTTON') return false;
+    if (el.classList && el.classList.contains('btn-stepper')) return false;
+    var id = el.id || '';
+    if (id.indexOf('card-min-btn-') === 0) return true;
+    var onclick = el.getAttribute ? (el.getAttribute('onclick') || '') : '';
+    if (onclick.indexOf('addBoxesQty(') !== -1) return true;
+    var text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    return BOX_BUTTON_TEXT.test(text) || PLUS_ONE_BOX_TEXT.test(text);
+  }
+
+  function purgePlusOneBoxButtons(root) {
+    var scope = root && root.querySelectorAll ? root : document;
+    var buttons = scope.querySelectorAll('button');
+    buttons.forEach(function (btn) {
+      if (isPlusOneBoxButton(btn) && btn.parentNode) {
+        btn.parentNode.removeChild(btn);
+      }
+    });
+  }
+
+  function installStableStepperCss() {
+    if (document.getElementById('synergy-stable-stepper-css')) return;
+    var style = document.createElement('style');
+    style.id = 'synergy-stable-stepper-css';
+    style.textContent =
+      '.stepper-bar{display:flex;align-items:center;gap:4px}' +
+      '.btn-stepper{flex:0 0 auto;width:44px;height:44px;' +
+      'min-width:44px;min-height:44px;touch-action:manipulation}' +
+      '.stepper-input-wrap{flex:1 1 auto;min-width:0}';
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function run() {
+    try { installStableStepperCss(); } catch (_) {}
+    try { purgePlusOneBoxButtons(document); } catch (_) {}
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', run);
+  } else {
+    run();
+  }
+
+  try {
+    if (window.MutationObserver && document.body) {
+      var queued = false;
+      new MutationObserver(function () {
+        if (queued) return;
+        queued = true;
+        window.setTimeout(function () {
+          queued = false;
+          purgePlusOneBoxButtons(document);
+        }, 50);
+      }).observe(document.body, { childList: true, subtree: true });
+    }
+  } catch (_) {}
+
+  // Exposed for local logic tests; harmless in production.
+  window.__synergyNoPlusOneBox = {
+    isPlusOneBoxButton: isPlusOneBoxButton,
+    purgePlusOneBoxButtons: purgePlusOneBoxButtons
+  };
+})();
+/* === no plus-one-box button guard end === */
+
+/* === orders + distribution areas (owner approved 2026-12-15) ===
+   «انا باخد طلبيات» + WhatsApp 0937 281 077. Owner's own
+   day classification (2026-12-15). Footer card after the
+   product grid (owner: «حطلي رقمي تحت بشكل مرتب»). Static,
+   non-floating (owner disliked floating badges), idempotent.
+   Remove this block to revert. */
+(function () {
+  'use strict';
+  var WA_LINK = 'https://wa.me/963937281077?text=' +
+    encodeURIComponent('يسعد أوقاتكم، بدي أطلب من كتالوج سينرجي');
+  var DAYS = [
+    ['الثلاثاء', 'التل، منين، صيدنايا، معرة، حلبون، دريج'],
+    ['الخميس', 'النبك، دير عطية، قارة، يبرود'],
+    ['السبت', 'قطيفة وما حولها'],
+    ['الأحد', 'دوما، حرستا']
+  ];
+
+  function installCss() {
+    if (document.getElementById('synergy-contact-css')) return;
+    var style = document.createElement('style');
+    style.id = 'synergy-contact-css';
+    style.textContent =
+      '#synergyContact{box-sizing:border-box;max-width:640px;' +
+      'margin:22px auto 120px;padding:20px 18px;text-align:center;' +
+      'border-radius:18px;direction:rtl;font:inherit;' +
+      'background:rgba(34,197,94,0.08);' +
+      'border:1px solid rgba(34,197,94,0.35)}' +
+      '#synergyContact h2{margin:0 0 14px;font-size:1.05rem;' +
+      'font-weight:900;text-align:center}' +
+      '#synergyContact .sc-wa{display:flex;align-items:center;' +
+      'justify-content:center;gap:8px;max-width:420px;margin:0 auto;' +
+      'min-height:52px;padding:10px 14px;' +
+      'border-radius:12px;background:#22c55e;color:#fff;' +
+      'font-weight:900;font-size:1rem;text-decoration:none}' +
+      '#synergyContact .sc-wa:active{background:#16a34a}' +
+      '#synergyContact .sc-num{direction:ltr;unicode-bidi:embed}' +
+      '#synergyContact .sc-areas{margin:16px 0 0;font-size:0.92rem;' +
+      'line-height:1.9;text-align:center}' +
+      '#synergyContact .sc-day{display:grid;' +
+      'grid-template-columns:72px 1fr;gap:8px;max-width:460px;' +
+      'margin:0 auto;text-align:right}' +
+      '#synergyContact .sc-day b{color:#16a34a}' +
+      '#synergyContact .sc-areas b.sc-head{display:block;' +
+      'margin-bottom:4px}';
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function build() {
+    var section = document.createElement('section');
+    section.id = 'synergyContact';
+    section.setAttribute('aria-label', 'للطلبات ومناطق التوزيع');
+    var h = document.createElement('h2');
+    h.textContent = '🛒 للطلبات — مناخد طلبيات واتساب';
+    section.appendChild(h);
+    var a = document.createElement('a');
+    a.className = 'sc-wa';
+    a.href = WA_LINK;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.innerHTML = '💬 اطلب واتساب <span class="sc-num">0937 281 077</span>';
+    section.appendChild(a);
+    var areas = document.createElement('p');
+    areas.className = 'sc-areas';
+    var b = document.createElement('b');
+    b.className = 'sc-head';
+    b.textContent = 'مناطق وأيام التوزيع:';
+    areas.appendChild(b);
+    DAYS.forEach(function (d) {
+      var line = document.createElement('span');
+      line.className = 'sc-day';
+      var day = document.createElement('b');
+      day.textContent = d[0] + ': ';
+      line.appendChild(day);
+      line.appendChild(document.createTextNode(d[1]));
+      areas.appendChild(line);
+    });
+    section.appendChild(areas);
+    return section;
+  }
+
+  function inject() {
+    if (!document.body) return false;
+    installCss();
+    // Footer placement: directly after the product grid. The grid
+    // element itself is stable (re-renders only replace its inner
+    // cards), so the card stays at the bottom through search
+    // filtering and re-renders, never duplicated.
+    var grid = document.getElementById('productsGrid');
+    var existing = document.getElementById('synergyContact');
+    if (existing) {
+      if (grid && grid.parentNode &&
+          existing.previousElementSibling !== grid) {
+        grid.parentNode.insertBefore(existing, grid.nextSibling);
+      }
+      return true;
+    }
+    var section = build();
+    if (grid && grid.parentNode) {
+      grid.parentNode.insertBefore(section, grid.nextSibling);
+      return true;
+    }
+    document.body.appendChild(section);
+    return true;
+  }
+
+  function run() {
+    inject();
+    var tries = 0;
+    var timer = window.setInterval(function () {
+      tries += 1;
+      if (inject() || tries >= 20) window.clearInterval(timer);
+    }, 500);
+    try {
+      if (window.MutationObserver && document.body) {
+        new MutationObserver(function () { inject(); })
+          .observe(document.body, { childList: true, subtree: true });
+      }
+    } catch (_) {}
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', run);
+  } else {
+    run();
+  }
+  window.__synergyContact = { inject: inject, waLink: WA_LINK };
+})();
+/* === orders + distribution areas end === */
+
+/* redeploy: Pages deploy step failed for 072cd8f, retrigger */
+
+/* redeploy: retrigger Pages for name spelling a5c7497 */
+
+/* ================= customer polish batch (2026-12-15) =================
+   عيسى: «حسن موقع». Audited first: meta/OG, share button, lazy
+   images, search clear, empty-search show-all, back-to-top,
+   focus-visible and reduced-motion already exist — not duplicated.
+   This batch adds only what was missing, pure UI, no data/prices/
+   names/orders touched, nothing floating over products:
+   1) bigger tap targets (cart actions 36px -> 44px, company tabs,
+      sort select, search input);
+   2) company-tabs edge fade so customers see the row scrolls;
+   3) popular-search suggestion chips in the no-results state;
+   4) share + back-to-top buttons inside the footer contact card.
+   Reversible: remove this block. */
+/* === customer polish batch start === */
+(function customerPolishBatch() {
+  try {
+    if (window.__synergyPolishBatch) return;
+    window.__synergyPolishBatch = true;
+
+    var style = document.createElement('style');
+    style.id = 'synergyPolishStyles';
+    style.textContent =
+      '#mainCartFloatingBar .cart-actions-group button{min-height:44px !important}' +
+      '.company-tab{min-height:42px}' +
+      '.sort-select{min-height:44px}' +
+      '#searchInput{min-height:44px}' +
+      '.company-tabs-container.synergy-fade-end{-webkit-mask-image:linear-gradient(to left,transparent 0,#000 28px);mask-image:linear-gradient(to left,transparent 0,#000 28px)}' +
+      '.company-tabs-container.synergy-fade-start{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 28px);mask-image:linear-gradient(to right,transparent 0,#000 28px)}' +
+      '.company-tabs-container.synergy-fade-both{-webkit-mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 calc(100% - 28px),transparent 100%);mask-image:linear-gradient(to right,transparent 0,#000 28px,#000 calc(100% - 28px),transparent 100%)}' +
+      '.synergy-suggest-wrap{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:14px auto 4px;max-width:420px}' +
+      '.synergy-suggest-chip{min-height:44px;padding:8px 16px;border-radius:999px;border:1.5px solid rgba(234,88,12,0.55);background:rgba(234,88,12,0.08);color:inherit;font:inherit;font-weight:800;cursor:pointer;touch-action:manipulation}' +
+      '.synergy-suggest-chip:active{transform:scale(0.97)}' +
+      '#synergyContact .sc-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:16px}' +
+      '#synergyContact .sc-actions button{min-height:44px;padding:8px 18px;border-radius:999px;border:1.5px solid rgba(34,197,94,0.55);background:transparent;color:inherit;font:inherit;font-weight:800;cursor:pointer;touch-action:manipulation}';
+    (document.head || document.documentElement).appendChild(style);
+
+    /* 2) Tabs edge fade. RTL: scroll starts at the right edge;
+       |scrollLeft| grows as the customer swipes toward the left. */
+    function updateTabsFade() {
+      try {
+        var row = document.querySelector('.company-tabs-container');
+        if (!row) return;
+        var max = row.scrollWidth - row.clientWidth;
+        row.classList.remove('synergy-fade-start',
+          'synergy-fade-end', 'synergy-fade-both');
+        if (max <= 4) return;
+        var pos = Math.abs(row.scrollLeft || 0);
+        var atStart = pos <= 4;
+        var atEnd = pos >= max - 4;
+        if (!atStart && !atEnd) row.classList.add('synergy-fade-both');
+        else if (atStart) row.classList.add('synergy-fade-end');
+        else if (atEnd) row.classList.add('synergy-fade-start');
+      } catch (_) {}
+    }
+
+    /* 3) No-results suggestions. */
+    var SUGGESTIONS = ['كومبو', 'مينتوس', 'مارشميلو', 'قهوة', 'شوكولا'];
+    function scanEmpty() {
+      try {
+        var grid = document.getElementById('productsGrid');
+        var input = document.getElementById('searchInput');
+        if (!grid || !input || !input.value.trim()) return;
+        Array.prototype.forEach.call(grid.children, function (el) {
+          if (!el.textContent ||
+              el.textContent.indexOf('لا توجد قطع مطابقة') === -1 ||
+              el.querySelector('.synergy-suggest-wrap')) return;
+          var wrap = document.createElement('div');
+          wrap.className = 'synergy-suggest-wrap';
+          wrap.setAttribute('aria-label', 'اقتراحات بحث');
+          SUGGESTIONS.forEach(function (word) {
+            var chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'synergy-suggest-chip';
+            chip.textContent = word;
+            chip.addEventListener('click', function () {
+              input.value = word;
+              if (window.__synergySearchClear &&
+                  typeof window.__synergySearchClear.update === 'function') {
+                window.__synergySearchClear.update();
+              }
+              if (typeof window.onFilterOrSortChanged === 'function') {
+                window.onFilterOrSortChanged(true);
+              } else {
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+            });
+            wrap.appendChild(chip);
+          });
+          el.appendChild(wrap);
+        });
+      } catch (_) {}
+    }
+
+    /* 4) Footer share + back-to-top (inside contact card). */
+    function ensureFooterActions() {
+      try {
+        var card = document.getElementById('synergyContact');
+        if (!card || card.querySelector('.sc-actions')) return;
+        var row = document.createElement('div');
+        row.className = 'sc-actions';
+        var share = document.createElement('button');
+        share.type = 'button';
+        share.textContent = '🔗 شارك الكتالوج';
+        share.setAttribute('aria-label', 'مشاركة الكتالوج');
+        share.addEventListener('click', function () {
+          var url = 'https://essa332211-source.github.io/synergy-catalog-site/';
+          var data = { title: 'سينرجي للتوزيع', text: 'كتالوج سينرجي للتوزيع — للطلبات واتساب 0937 281 077', url: url };
+          if (navigator.share) {
+            navigator.share(data).catch(function () {});
+          } else if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(url).then(function () {
+              if (typeof showToast === 'function') showToast('🔗 انتسخ رابط الكتالوج');
+            }).catch(function () {});
+          }
+        });
+        var top = document.createElement('button');
+        top.type = 'button';
+        top.textContent = '⬆️ ارجع لفوق';
+        top.setAttribute('aria-label', 'ارجع لأعلى الصفحة');
+        top.addEventListener('click', function () {
+          var reduce = window.matchMedia &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+        });
+        row.appendChild(share);
+        row.appendChild(top);
+        card.appendChild(row);
+      } catch (_) {}
+    }
+
+    function tick() { updateTabsFade(); scanEmpty(); ensureFooterActions(); }
+    var tries = 0;
+    var timer = window.setInterval(function () {
+      tick();
+      if (++tries > 40) window.clearInterval(timer);
+    }, 500);
+    document.addEventListener('scroll', function (e) {
+      if (e.target && e.target.classList &&
+          e.target.classList.contains('company-tabs-container')) {
+        updateTabsFade();
+      }
+    }, true);
+    window.addEventListener('resize', updateTabsFade);
+    try {
+      if (window.MutationObserver && document.body) {
+        var queued = false;
+        new MutationObserver(function () {
+          if (queued) return;
+          queued = true;
+          window.setTimeout(function () { queued = false; tick(); }, 120);
+        }).observe(document.body, { childList: true, subtree: true });
+      }
+    } catch (_) {}
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', tick);
+    } else { tick(); }
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === customer polish batch end === */
+
+/* redeploy: retrigger Pages for customer polish f59e13a */
+
+/* ================= next distribution day (2026-12-15) =================
+   عيسى: «خليك عم تفكر». The footer already lists distribution
+   days; customers still had to work out which one is next. Add one
+   clear line inside the existing footer card — today's route, or
+   the nearest upcoming route — using Syria time, and highlight
+   that day's row. Static/in-flow, nothing floating, no product,
+   price, name or order data touched. Reversible: remove block. */
+/* === next distribution day start === */
+(function nextDistributionDay() {
+  try {
+    if (window.__synergyNextDistribution) return;
+    window.__synergyNextDistribution = true;
+
+    var SCHEDULE = [
+      { day: 0, name: 'الأحد', areas: 'دوما، حرستا' },
+      { day: 2, name: 'الثلاثاء', areas: 'التل، منين، صيدنايا، معرة، حلبون، دريج' },
+      { day: 4, name: 'الخميس', areas: 'النبك، دير عطية، قارة، يبرود' },
+      { day: 6, name: 'السبت', areas: 'قطيفة وما حولها' }
+    ];
+
+    function installCss() {
+      if (document.getElementById('synergy-next-distribution-css')) return;
+      var style = document.createElement('style');
+      style.id = 'synergy-next-distribution-css';
+      style.textContent =
+        '#synergyContact .sc-next{box-sizing:border-box;max-width:460px;' +
+        'margin:14px auto 0;padding:10px 12px;border-radius:12px;' +
+        'background:rgba(34,197,94,0.14);' +
+        'border:1px solid rgba(34,197,94,0.4);font-size:0.95rem;' +
+        'font-weight:900;line-height:1.7;text-align:center}' +
+        '#synergyContact .sc-day.sc-next-day{box-sizing:border-box;' +
+        'padding:2px 8px;border-radius:10px;' +
+        'background:rgba(34,197,94,0.14);font-weight:900}';
+      (document.head || document.documentElement).appendChild(style);
+    }
+
+    function syriaDayIndex() {
+      try {
+        var weekday = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'Asia/Damascus', weekday: 'short'
+        }).format(new Date());
+        var map = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+        if (Object.prototype.hasOwnProperty.call(map, weekday)) {
+          return map[weekday];
+        }
+      } catch (_) {}
+      return new Date().getDay();
+    }
+
+    function nearestRoute() {
+      var today = syriaDayIndex();
+      var best = null;
+      SCHEDULE.forEach(function (route) {
+        var offset = (route.day - today + 7) % 7;
+        if (!best || offset < best.offset) {
+          best = { route: route, offset: offset };
+        }
+      });
+      return best;
+    }
+
+    function statusText(next) {
+      if (next.offset === 0) {
+        return '📍 توزيع اليوم (' + next.route.name + '): ' +
+          next.route.areas;
+      }
+      if (next.offset === 1) {
+        return '📍 أقرب توزيع بكرا (' + next.route.name + '): ' +
+          next.route.areas;
+      }
+      return '📍 أقرب توزيع يوم ' + next.route.name + ': ' +
+        next.route.areas;
+    }
+
+    function tick() {
+      try {
+        var card = document.getElementById('synergyContact');
+        if (!card) return;
+        installCss();
+        var next = nearestRoute();
+        var text = statusText(next);
+        var status = card.querySelector('.sc-next');
+        if (!status) {
+          status = document.createElement('p');
+          status.className = 'sc-next';
+          status.setAttribute('role', 'status');
+          var areas = card.querySelector('.sc-areas');
+          if (areas) card.insertBefore(status, areas);
+          else card.appendChild(status);
+        }
+        if (status.textContent !== text) status.textContent = text;
+
+        Array.prototype.forEach.call(
+          card.querySelectorAll('.sc-day'),
+          function (row) {
+            var label = row.querySelector('b');
+            var isNext = !!label &&
+              label.textContent.indexOf(next.route.name) === 0;
+            if (isNext && !row.classList.contains('sc-next-day')) {
+              row.classList.add('sc-next-day');
+              row.setAttribute('aria-current', 'date');
+            } else if (!isNext && row.classList.contains('sc-next-day')) {
+              row.classList.remove('sc-next-day');
+              row.removeAttribute('aria-current');
+            }
+          }
+        );
+      } catch (_) { /* never break the storefront */ }
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', tick);
+    } else {
+      tick();
+    }
+    window.setInterval(tick, 5000);
+    window.__synergyNextDistributionTick = tick;
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === next distribution day end === */
+
+/* === visit counter start (2026-12-15, عيسى: «بين اذا حدا زار الموقع») ===
+   Privacy-friendly counting via Abacus (free, no account, no cookies).
+   Counts each browser once per day (Asia/Damascus), stores nothing about
+   the visitor on our side, and skips devices with an admin/rep session so
+   عيسى's own visits don't inflate the number. Shows a discreet
+   «زوار اليوم» line ONLY on devices with an admin/rep session
+   (عيسى: «بس الي يبين عدد زوار») — never on the customer page.
+   Muse can read the same numbers any time from the Abacus get endpoints. */
+(function () {
+  try {
+    var NS = 'synergy-visits-6ab29dcfafbe4881';
+    var API = 'https://abacus.jasoncameron.dev';
+
+    function damascusDay() {
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Damascus',
+          year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(new Date());
+      } catch (_) {
+        return new Date().toISOString().slice(0, 10);
+      }
+    }
+
+    var day = damascusDay();
+    var dailyKey = 'visits-' + day;
+    var countedFlag = 'synergy_visit_counted_' + day;
+    var todayCount = null;
+
+    function isAdminDevice() {
+      try {
+        return !!(localStorage.getItem('synergy_admin_session') ||
+          localStorage.getItem('synergy_supabase_admin_session_v1'));
+      } catch (_) { return false; }
+    }
+
+    function render() {
+      try {
+        if (todayCount == null) return;
+        if (!isAdminDevice()) return; /* count is private to عيسى */
+        var card = document.getElementById('synergyContact');
+        if (!card) return;
+        var line = card.querySelector('.sc-visits');
+        if (!line) {
+          line = document.createElement('p');
+          line.className = 'sc-visits';
+          line.style.cssText = 'margin:10px 0 0;font-size:13px;opacity:.75;text-align:center';
+          card.appendChild(line);
+        }
+        var text = '👀 زوار اليوم: ' + todayCount;
+        if (line.textContent !== text) line.textContent = text;
+      } catch (_) { /* never break the storefront */ }
+    }
+
+    function fetchCount(path) {
+      return fetch(API + path, { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) {
+          return j && typeof j.value === 'number' ? j.value : null;
+        })
+        .catch(function () { return null; });
+    }
+
+    function start() {
+      var already = false;
+      try { already = !!localStorage.getItem(countedFlag); } catch (_) {}
+      if (!already && !isAdminDevice()) {
+        fetchCount('/hit/' + NS + '/' + dailyKey).then(function (v) {
+          if (v != null) {
+            todayCount = v;
+            try { localStorage.setItem(countedFlag, '1'); } catch (_) {}
+            render();
+          }
+        });
+        fetchCount('/hit/' + NS + '/total-visits');
+      } else {
+        fetchCount('/get/' + NS + '/' + dailyKey).then(function (v) {
+          if (v != null) { todayCount = v; render(); }
+        });
+      }
+      window.setInterval(render, 5000);
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else {
+      start();
+    }
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === visit counter end === */
+
+/* redeploy retrigger 2026-12-15 visit counter */
+
+/* === structured WhatsApp order: name only, no area ===
+   Customer cart already collects items/quantities/total and a name
+   field; this remembers the name on the device, requires it in
+   customer mode before sending, and keeps the composed WhatsApp
+   message USD-only (owner 2026-12-17: cart/invoice in dollars,
+   catalog cards stay SYP). Owner 2026-12-17:
+   area selection cancelled entirely («مابدي ياه»): no picker
+   in customer OR rep mode, sending never asks for an area, and
+   no «المنطقة | يوم التوزيع» line goes into any order message
+   or HD invoice. Prices/names
+   untouched; hidden items already excluded by
+   sendOrderDirectlyToWhatsApp in customer mode. Reversible:
+   delete this block. */
+(function () {
+  try {
+    var AREAS = [
+      ['الثلاثاء', ['التل', 'منين', 'صيدنايا', 'معرة', 'حلبون', 'دريج']],
+      ['الخميس', ['النبك', 'دير عطية', 'قارة', 'يبرود']],
+      ['السبت', ['قطيفة وما حولها']],
+      ['الأحد', ['دوما', 'حرستا']]
+    ];
+    var OTHER = 'منطقة تانية';
+    var AREA_KEY = 'synergy_order_area_v1';
+    var NAME_KEY = 'synergy_order_name_v1';
+
+    function dayFor(area) {
+      for (var i = 0; i < AREAS.length; i++) {
+        if (AREAS[i][1].indexOf(area) !== -1) return AREAS[i][0];
+      }
+      return area === OTHER ? 'حسب الاتفاق' : '';
+    }
+    function customerMode() {
+      try { return typeof isCustomerMode === 'undefined' || !!isCustomerMode; }
+      catch (_) { return true; }
+    }
+    function store(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+    function recall(k) { try { return localStorage.getItem(k) || ''; } catch (_) { return ''; } }
+
+    function inject() {
+      var box = document.querySelector('#quickCartDrawer .order-name-box');
+      if (!box) return false;
+      /* Owner 2026-12-17 «مابدي ياه»: the area picker is gone
+         entirely — never injected, and any leftover node from a
+         previous version is removed, in every mode. */
+      var stale = document.getElementById('synergyOrderArea');
+      if (stale) {
+        var wrap = stale.closest ? stale.closest('.synergy-order-area-wrap') : null;
+        (wrap || stale).remove();
+      }
+      var nameInp = document.getElementById('currentOrderNameInput');
+      if (nameInp && customerMode() && !nameInp.dataset.synergyNameWired) {
+        nameInp.dataset.synergyNameWired = '1';
+        if (!nameInp.value && recall(NAME_KEY)) {
+          nameInp.value = recall(NAME_KEY);
+          try { nameInp.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+        }
+        nameInp.addEventListener('input', function () { store(NAME_KEY, nameInp.value.trim()); });
+      }
+      return true;
+    }
+
+    function missingField() {
+      /* Owner 2026-12-17: only the name is required; area
+         selection is cancelled entirely and must never
+         block sending. */
+      var nameInp = document.getElementById('currentOrderNameInput');
+      if (nameInp && !nameInp.value.trim()) return { el: nameInp, msg: '✍️ اكتب اسم المحل أو الزبون قبل الإرسال' };
+      return null;
+    }
+
+    function rewriteUrl(url) {
+      try {
+        var u = new URL(url);
+        if (!/wa\.me$/.test(u.hostname)) return url;
+        var text = u.searchParams.get('text') || '';
+        var lines = text.split('\n');
+        /* Owner 2026-12-17 «مابدي ياه»: every order (customer
+           and rep) carries name, items and total only — strip
+           any area/day line even if another path or a previously
+           saved area put one there, and never add one. */
+        lines = lines.filter(function (l) {
+          return l.indexOf('المنطقة:') === -1 &&
+            l.indexOf('يوم التوزيع:') === -1;
+        });
+        /* Owner 2026-12-17: cart + invoice prices in USD only
+           («السلة والفاتورة الاسعار دولار»); catalog cards stay
+           SYP. Strip any SYP amount from the order message —
+           total parenthesis and any per-item SYP price — and
+           never add one (the v41 always-add is cancelled). */
+        lines = lines.map(function (l) {
+          return l
+            .replace(/\s*\(\s*[\d,٬]+\s*(?:ل\.س|ليرة(?:\s*سورية)?)\s*\)/g, '')
+            .replace(/\s*[|·/]\s*[\d,٬]+\s*(?:ل\.س|ليرة(?:\s*سورية)?)/g, '')
+            .replace(/[\d,٬]+\s*(?:ل\.س|ليرة(?:\s*سورية)?)/g, '')
+            .replace(/\s{2,}/g, ' ').trim();
+        }).filter(function (l) { return l !== ''; });
+        u.searchParams.set('text', lines.join('\n'));
+        return u.toString();
+      } catch (_) { return url; }
+    }
+
+    function wrapSend() {
+      if (typeof window.sendOrderDirectlyToWhatsApp !== 'function' ||
+          window.sendOrderDirectlyToWhatsApp.__synergyAreaWrapped) return;
+      var orig = window.sendOrderDirectlyToWhatsApp;
+      var wrapped = function () {
+        inject();
+        if (customerMode()) {
+          var hasItems = false;
+          try {
+            hasItems = typeof currentProducts !== 'undefined' &&
+              currentProducts.some(function (p) { return p.orderedQty > 0 && !p.isHidden; });
+          } catch (_) {}
+          var miss = hasItems ? missingField() : null;
+          if (miss) {
+            try { if (typeof openQuickCartDrawer === 'function') openQuickCartDrawer(); } catch (_) {}
+            if (typeof showToast === 'function') showToast(miss.msg);
+            setTimeout(function () {
+              try { miss.el.focus(); miss.el.scrollIntoView({ block: 'center' }); } catch (_) {}
+            }, 350);
+            return;
+          }
+        }
+        var realOpen = window.open;
+        window.open = function (url) {
+          var args = Array.prototype.slice.call(arguments);
+          args[0] = rewriteUrl(String(url || ''));
+          return realOpen.apply(window, args);
+        };
+        try { return orig.apply(this, arguments); }
+        finally { window.open = realOpen; }
+      };
+      wrapped.__synergyAreaWrapped = true;
+      window.sendOrderDirectlyToWhatsApp = wrapped;
+    }
+
+    function start() {
+      inject(); wrapSend();
+      var tries = 0;
+      var t = setInterval(function () {
+        inject(); wrapSend();
+        if (++tries > 20) clearInterval(t);
+      }, 1000);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else { start(); }
+    window.__synergyOrderArea = { dayFor: dayFor, rewriteUrl: rewriteUrl };
+  } catch (_) { /* never break ordering */ }
+})();
+/* === structured WhatsApp order end === */
+
+/* redeploy retrigger 2026-12-16 structured order */
+
+/* === multi-word search + invoice preview sync (2026-12-16) ===
+   Live customer check after the structured WhatsApp order:
+   1) «كومبو إيتي» (words reversed vs the product name) found
+      nothing, while «كومبو» alone found it. Multi-word search
+      now matches every word separately, in any order (AND),
+      after the existing old-spelling normalization
+      (شوكلا/نعنع/ايتي/اركو). Single-word search is untouched,
+      hidden items stay hidden (the native render still runs
+      through the customer-visibility guard), names/prices
+      untouched.
+   2) «معاينة الفاتورة» showed the item and total but no
+      area/distribution-day line, and its customer-name field
+      was empty despite the cart name being filled. The preview
+      now mirrors the cart name + chosen area/day (same values
+      as the WhatsApp message), exactly once, updating in place
+      on reopen/reload. Reversible: delete this block. */
+(function () {
+  'use strict';
+  try {
+    if (window.__synergySearchInvoiceFix) return;
+    window.__synergySearchInvoiceFix = true;
+
+    /* ---------- shared Arabic normalization ---------- */
+    // Existing old-spelling synonyms (same as normalizeSearchQuery
+    // in the customer-visibility guard above).
+    function synonymNormalize(q) {
+      return String(q == null ? '' : q)
+        .replace(/شوكلة/g, 'شوكولا')
+        .replace(/شوكلا/g, 'شوكولا')
+        .replace(/بالوز/g, 'باللوز')
+        .replace(/ايتي/g, 'إيتي')
+        .replace(/اركو/g, 'أركو')
+        .replace(/النعنع/g, 'النعناع')
+        .replace(/بالنعنع/g, 'بالنعناع')
+        .replace(/نعنع/g, 'نعناع');
+    }
+    // Folded form for AND matching, applied identically to the
+    // query words and to product/card text: hamza forms, ة/ه,
+    // ى/ي, diacritics/tatweel and Arabic-Indic digits.
+    function fold(q) {
+      return synonymNormalize(q)
+        .replace(/[ً-ٰٟ]/g, '')
+        .replace(/ـ/g, '')
+        .replace(/[٠-٩]/g, function (d) {
+          return '٠١٢٣٤٥٦٧٨٩'.indexOf(d);
+        })
+        .replace(/[۰-۹]/g, function (d) {
+          return '۰۱۲۳۴۵۶۷۸۹'.indexOf(d);
+        })
+        .replace(/[إأآٱ]/g, 'ا')
+        .replace(/ؤ/g, 'و')
+        .replace(/ئ/g, 'ي')
+        .replace(/ى/g, 'ي')
+        .replace(/ة/g, 'ه')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    function queryWords(q) {
+      return fold(q).split(' ').filter(function (w) { return !!w; });
+    }
+    function productHaystack(p) {
+      if (!p) return '';
+      var parts = [p.name, p.brand, p.category, p._srcFlavor];
+      if (Array.isArray(p.flavors)) parts = parts.concat(p.flavors);
+      return fold(parts.filter(function (s) {
+        return typeof s === 'string';
+      }).join(' '));
+    }
+    function matchesAll(haystack, words) {
+      for (var i = 0; i < words.length; i++) {
+        if (haystack.indexOf(words[i]) === -1) return false;
+      }
+      return true;
+    }
+
+    /* ---------- 1) multi-word AND search ---------- */
+    var applying = false;
+    var activeWords = null; // folded words while AND results show
+
+    function currentQuery() {
+      try {
+        if (typeof searchQuery !== 'undefined' &&
+            typeof searchQuery === 'string' && searchQuery.trim()) {
+          return searchQuery;
+        }
+      } catch (_) {}
+      var input = document.getElementById('searchInput');
+      return input ? (input.value || '') : '';
+    }
+
+    function hideNonMatchingCards() {
+      if (!activeWords) return;
+      var grid = document.getElementById('productsGrid');
+      if (!grid) return;
+      Array.prototype.forEach.call(
+        grid.querySelectorAll('.product-card'), function (card) {
+          var ok = matchesAll(fold(card.textContent || ''), activeWords);
+          if (!ok && card.style.display !== 'none') {
+            card.style.display = 'none';
+            card.setAttribute('data-synergy-mw-hidden', '1');
+          } else if (ok &&
+              card.getAttribute('data-synergy-mw-hidden') === '1') {
+            card.style.display = '';
+            card.removeAttribute('data-synergy-mw-hidden');
+          }
+        });
+    }
+
+    var gridObserved = false;
+    function observeGrid() {
+      if (gridObserved || !window.MutationObserver) return;
+      var grid = document.getElementById('productsGrid');
+      if (!grid) return;
+      gridObserved = true;
+      // Chunked rendering appends more cards on scroll; hide the
+      // non-matching ones as they arrive.
+      new MutationObserver(function () { hideNonMatchingCards(); })
+        .observe(grid, { childList: true });
+    }
+
+    function updateResultCount(n) {
+      var label = document.getElementById('synergyResultCount');
+      if (label) {
+        var text = 'عرض ' + n + ' مادة';
+        if (label.textContent !== text) label.textContent = text;
+      }
+    }
+
+    function wrapRenderCatalog() {
+      var original = window.renderCatalog;
+      if (typeof original !== 'function') return false;
+      if (original.__synergyMultiWordSearch) return true;
+      var wrapper = function () {
+        var rawQuery = currentQuery();
+        var words = queryWords(rawQuery);
+        if (applying || words.length < 2) {
+          if (words.length < 2) activeWords = null;
+          return original.apply(this, arguments);
+        }
+        // Pick the rarest word (native spelling) so the page's own
+        // filter renders a small superset of the AND matches,
+        // respecting the company tab and hidden-item guard.
+        var nativeWords = synonymNormalize(rawQuery)
+          .replace(/\s+/g, ' ').trim().split(' ')
+          .filter(function (w) { return !!w; });
+        var products = [];
+        try {
+          if (typeof currentProducts !== 'undefined' &&
+              Array.isArray(currentProducts)) {
+            products = currentProducts;
+          }
+        } catch (_) {}
+        var rarest = null;
+        var rarestCount = Infinity;
+        nativeWords.forEach(function (w) {
+          var lw = w.toLowerCase();
+          var count = 0;
+          products.forEach(function (p) {
+            var hay = ((p && p.name) || '') + ' ' +
+              ((p && p.brand) || '') + ' ' +
+              ((p && p.category) || '');
+            if (hay.toLowerCase().indexOf(lw) !== -1) count++;
+          });
+          if (count > 0 && count < rarestCount) {
+            rarestCount = count;
+            rarest = w;
+          }
+        });
+        if (!rarest) {
+          // No word matches natively: let the page show its own
+          // empty state (and the Arabic-spelling retry run).
+          activeWords = null;
+          return original.apply(this, arguments);
+        }
+        applying = true;
+        var result;
+        try {
+          try { searchQuery = rarest; } catch (_) {}
+          result = original.apply(this, arguments);
+          var filtered = [];
+          try {
+            if (typeof currentFilteredItems !== 'undefined' &&
+                Array.isArray(currentFilteredItems)) {
+              filtered = currentFilteredItems;
+            }
+          } catch (_) {}
+          var matched = filtered.filter(function (p) {
+            return matchesAll(productHaystack(p), words);
+          });
+          if (!matched.length) {
+            // Native empty state for the full phrase.
+            activeWords = null;
+            try { searchQuery = synonymNormalize(rawQuery); }
+            catch (_) {}
+            result = original.apply(this, arguments);
+          } else {
+            activeWords = words;
+            try { currentFilteredItems = matched; } catch (_) {}
+            observeGrid();
+            hideNonMatchingCards();
+            updateResultCount(matched.length);
+          }
+        } finally {
+          try { searchQuery = synonymNormalize(rawQuery); }
+          catch (_) {}
+          applying = false;
+        }
+        return result;
+      };
+      wrapper.__synergyMultiWordSearch = true;
+      window.renderCatalog = wrapper;
+      return true;
+    }
+
+    // Safety net: if some search path bypasses renderCatalog and
+    // a multi-word query lands on zero while AND matches exist,
+    // re-render once per query through the wrapped renderer.
+    var lastForcedQuery = '';
+    var forceTimer = null;
+    function scheduleForceCheck() {
+      if (forceTimer) clearTimeout(forceTimer);
+      forceTimer = setTimeout(function () {
+        try {
+          var input = document.getElementById('searchInput');
+          if (!input) return;
+          var q = (input.value || '').trim();
+          var words = queryWords(q);
+          if (words.length < 2 || q === lastForcedQuery) return;
+          var count = null;
+          try {
+            if (typeof currentFilteredItems !== 'undefined' &&
+                Array.isArray(currentFilteredItems)) {
+              count = currentFilteredItems.length;
+            }
+          } catch (_) {}
+          if (count !== 0) return;
+          var any = false;
+          try {
+            if (typeof currentProducts !== 'undefined' &&
+                Array.isArray(currentProducts)) {
+              any = currentProducts.some(function (p) {
+                return p && !p.isHidden &&
+                  matchesAll(productHaystack(p), words);
+              });
+            }
+          } catch (_) {}
+          if (!any) return;
+          lastForcedQuery = q;
+          try { searchQuery = q; } catch (_) {}
+          if (typeof window.renderCatalog === 'function') {
+            window.renderCatalog();
+          }
+        } catch (_) {}
+      }, 600);
+    }
+
+    /* ---------- 2) invoice preview mirrors cart ---------- */
+    var AREAS = [
+      ['الثلاثاء', ['التل', 'منين', 'صيدنايا', 'معرة', 'حلبون', 'دريج']],
+      ['الخميس', ['النبك', 'دير عطية', 'قارة', 'يبرود']],
+      ['السبت', ['قطيفة وما حولها']],
+      ['الأحد', ['دوما', 'حرستا']]
+    ];
+    var OTHER = 'منطقة تانية';
+    function dayFor(area) {
+      try {
+        if (window.__synergyOrderArea &&
+            typeof window.__synergyOrderArea.dayFor === 'function') {
+          return window.__synergyOrderArea.dayFor(area);
+        }
+      } catch (_) {}
+      for (var i = 0; i < AREAS.length; i++) {
+        if (AREAS[i][1].indexOf(area) !== -1) return AREAS[i][0];
+      }
+      return area === OTHER ? 'حسب الاتفاق' : '';
+    }
+    function recall(key) {
+      try { return localStorage.getItem(key) || ''; }
+      catch (_) { return ''; }
+    }
+    function cartName() {
+      var inp = document.getElementById('currentOrderNameInput');
+      if (inp && inp.value.trim()) return inp.value.trim();
+      try {
+        if (typeof currentOrderName !== 'undefined' &&
+            String(currentOrderName || '').trim()) {
+          return String(currentOrderName).trim();
+        }
+      } catch (_) {}
+      return recall('synergy_order_name_v1').trim();
+    }
+    function cartArea() {
+      /* Owner 2026-12-17 «مابدي ياه»: no area/day line on any
+         invoice (the HD invoice shares this DOM), customer or
+         rep. Returning '' makes syncInvoicePreview remove any
+         existing area line. */
+      return '';
+    }
+    function viewingHistoryInvoice() {
+      try {
+        return typeof activeInvoiceOrderRecord !== 'undefined' &&
+          !!activeInvoiceOrderRecord &&
+          !!activeInvoiceOrderRecord._fromHistory;
+      } catch (_) { return false; }
+    }
+
+    var lastSyncedName = '';
+    function syncInvoicePreview() {
+      try {
+        var invName = document.getElementById('invCustomerNameInput');
+        if (!invName || viewingHistoryInvoice()) return;
+        // Name: fill when empty, or follow cart edits while the
+        // field still holds the value we last synced. A name the
+        // user typed into the preview itself is never overridden.
+        var name = cartName();
+        if (name && (!invName.value.trim() ||
+            invName.value.trim() === lastSyncedName)) {
+          if (invName.value !== name) {
+            invName.value = name;
+            try {
+              invName.dispatchEvent(
+                new Event('input', { bubbles: true }));
+              invName.dispatchEvent(
+                new Event('change', { bubbles: true }));
+            } catch (_) {}
+          }
+          lastSyncedName = name;
+        }
+        // Area/day line: one element, updated in place.
+        var lines = document.querySelectorAll(
+          '#synergyInvoiceAreaLine');
+        var line = lines.length ? lines[0] : null;
+        for (var i = 1; i < lines.length; i++) {
+          if (lines[i].parentNode) {
+            lines[i].parentNode.removeChild(lines[i]);
+          }
+        }
+        var area = cartArea();
+        var day = area ? dayFor(area) : '';
+        if (!area || !day) {
+          if (line && line.parentNode) {
+            line.parentNode.removeChild(line);
+          }
+          return;
+        }
+        var text = 'المنطقة: ' + area + ' | يوم التوزيع: ' + day;
+        if (!line) {
+          line = document.createElement('div');
+          line.id = 'synergyInvoiceAreaLine';
+          line.style.cssText = 'grid-column:1/-1;margin-top:6px;' +
+            'font-weight:800;font-size:0.92rem;line-height:1.6';
+          var meta = invName.closest
+            ? invName.closest('.inv-meta-grid') : null;
+          if (meta) {
+            meta.appendChild(line);
+          } else if (invName.parentNode) {
+            invName.parentNode.insertBefore(
+              line, invName.nextSibling);
+          } else {
+            return;
+          }
+        }
+        if (line.textContent !== text) line.textContent = text;
+      } catch (_) { /* never break ordering */ }
+    }
+
+    var syncTimer = null;
+    function scheduleSync() {
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(syncInvoicePreview, 80);
+    }
+
+    function start() {
+      observeGrid();
+      syncInvoicePreview();
+      var input = document.getElementById('searchInput');
+      if (input && !input.dataset.synergyMultiWord) {
+        input.dataset.synergyMultiWord = '1';
+        input.addEventListener('input', scheduleForceCheck);
+      }
+      try {
+        if (window.MutationObserver && document.body) {
+          new MutationObserver(scheduleSync).observe(document.body, {
+            childList: true, subtree: true
+          });
+        }
+      } catch (_) {}
+      document.addEventListener('click', function (event) {
+        try {
+          var btn = event.target && event.target.closest
+            ? event.target.closest('button,a') : null;
+          if (btn && btn.textContent &&
+              btn.textContent.indexOf('معاينة') !== -1) {
+            setTimeout(syncInvoicePreview, 50);
+            setTimeout(syncInvoicePreview, 300);
+            setTimeout(syncInvoicePreview, 800);
+          }
+        } catch (_) {}
+      }, true);
+      document.addEventListener('input', function (event) {
+        if (event.target &&
+            event.target.id === 'currentOrderNameInput') {
+          scheduleSync();
+        }
+      });
+      document.addEventListener('change', function (event) {
+        if (event.target &&
+            event.target.id === 'synergyOrderArea') {
+          scheduleSync();
+        }
+      });
+    }
+
+    var tries = 0;
+    var installTimer = window.setInterval(function () {
+      tries += 1;
+      var wrapped = false;
+      try { wrapped = wrapRenderCatalog(); } catch (_) {}
+      if (wrapped || tries > 120) window.clearInterval(installTimer);
+    }, 250);
+    try { wrapRenderCatalog(); } catch (_) {}
+
+    // Exposed for local logic tests; harmless in production.
+    window.__synergyMultiWordSearch = {
+      fold: fold,
+      queryWords: queryWords,
+      matchesAll: matchesAll,
+      productHaystack: productHaystack
+    };
+    window.__synergyInvoicePreviewSync = {
+      sync: syncInvoicePreview,
+      dayFor: dayFor
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function () {
+        try { start(); } catch (_) {}
+      });
+    } else {
+      try { start(); } catch (_) {}
+    }
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === multi-word search + invoice preview sync end === */
+
+/* === combo offer badge (owner 2026-12-16) ===
+   إيتي كومبو 44.5غ: «10 علب + 2 مجانًا», adopted by عيسى.
+   Attractive in-flow offer strip under the combo title (card
+   and detail), showing the saving computed from the live box
+   price and exchange rate. Combo stays in its normal place
+   (owner: «والكومبو خليا مكانها») — no pinning/reordering.
+   Nothing floating, no price/name changes, idempotent.
+   Reversible: delete this block. */
+(function () {
+  'use strict';
+  try {
+    if (window.__synergyComboOffer) return;
+    window.__synergyComboOffer = true;
+
+    function isComboTitle(text) {
+      return !!text && text.indexOf('كومبو') !== -1 &&
+        text.indexOf('44.5') !== -1;
+    }
+    function rate() {
+      try {
+        if (typeof exchangeRate !== 'undefined' &&
+            Number(exchangeRate) > 0) return Number(exchangeRate);
+      } catch (_) {}
+      var inp = document.getElementById('exchangeRateInput');
+      var v = inp ? Number(inp.value) : 0;
+      return v > 0 ? v : 15900;
+    }
+    function boxUsd(card) {
+      var text = (card && card.textContent) || '';
+      var found = text.match(/\$\s*([0-9]+(?:\.[0-9]+)?)/g) || [];
+      var max = 0;
+      found.forEach(function (m) {
+        var n = Number(m.replace(/[^0-9.]/g, ''));
+        if (n > max) max = n;
+      });
+      return max > 0 ? max : 8.62;
+    }
+    function fmt(n) {
+      return Math.round(n).toLocaleString('en-US');
+    }
+    function offerHtml(card) {
+      var box = boxUsd(card);
+      var r = rate();
+      var normal = box * r;
+      var effective = box * 10 / 12 * r;
+      var saving = 2 * box * r;
+      var pieceNormal = normal / 24;
+      var pieceEffective = effective / 24;
+      return '<div style="font-weight:900;font-size:0.98rem;' +
+        'line-height:1.5">🎁 عرض: 10 علب + 2 مجانًا</div>' +
+        '<div style="font-size:0.84rem;line-height:1.6;' +
+        'font-weight:700">وفّر ' + fmt(saving) +
+        ' ل.س — العلبة بتوقف عليك ' + fmt(effective) +
+        ' بدل ' + fmt(normal) + '</div>' +
+        '<div style="font-size:0.84rem;line-height:1.6;' +
+        'font-weight:700">والقطعة بتوقف عليك ' +
+        fmt(pieceEffective) + ' بدل ' + fmt(pieceNormal) +
+        ' ل.س · بلا حسم نقدي</div>';
+    }
+    var expanded = false;
+    function badgeFor(titleEl, card) {
+      var parent = titleEl.parentNode;
+      if (!parent) return;
+      var existing = parent.querySelector(
+        ':scope > .synergy-combo-offer');
+      var details = offerHtml(card || parent);
+      if (!existing) {
+        existing = document.createElement('div');
+        existing.className = 'synergy-combo-offer';
+        existing.style.cssText = 'margin:8px 0 4px';
+        parent.insertBefore(existing, titleEl.nextSibling);
+      }
+      var btn = existing.querySelector('.synergy-combo-offer-btn');
+      var body = existing.querySelector('.synergy-combo-offer-body');
+      if (!btn || !body) {
+        existing.innerHTML =
+          '<button type="button" class="synergy-combo-offer-btn" ' +
+          'aria-expanded="false" style="display:block;width:100%;' +
+          'min-height:44px;padding:10px 12px;border:0;cursor:pointer;' +
+          'border-radius:14px;background:linear-gradient(135deg,#ff8a00,#e65100);' +
+          'color:#fff;text-align:center;font-weight:900;font-size:0.98rem;' +
+          'box-shadow:0 4px 14px rgba(230,81,0,0.35)">' +
+          '🎁 عرض الكومبو ▾</button>' +
+          '<div class="synergy-combo-offer-body" hidden style="' +
+          'margin-top:6px;padding:10px 12px;border-radius:14px;' +
+          'background:linear-gradient(135deg,#ff8a00,#e65100);' +
+          'color:#fff;text-align:center;' +
+          'box-shadow:0 4px 14px rgba(230,81,0,0.35)"></div>';
+        btn = existing.querySelector('.synergy-combo-offer-btn');
+        body = existing.querySelector('.synergy-combo-offer-body');
+        btn.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          expanded = !expanded;
+          syncOffer(existing);
+        });
+      }
+      if (body.innerHTML !== details) body.innerHTML = details;
+      syncOffer(existing);
+    }
+    function syncOffer(root) {
+      var btn = root.querySelector('.synergy-combo-offer-btn');
+      var body = root.querySelector('.synergy-combo-offer-body');
+      if (!btn || !body) return;
+      body.hidden = !expanded;
+      btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      var label = expanded ? '🎁 عرض الكومبو ▴' : '🎁 عرض الكومبو ▾';
+      if (btn.textContent !== label) btn.textContent = label;
+    }
+
+    function apply() {
+      if (window.__synergyModalOpen && window.__synergyModalOpen()) return; /* v57 */
+      try {
+        var titles = document.querySelectorAll('.card-title');
+        titles.forEach(function (t) {
+          if (isComboTitle(t.textContent)) {
+            badgeFor(t, t.closest('.product-card') || t.parentNode);
+          }
+        });
+      } catch (_) { /* never break the storefront */ }
+    }
+
+    var timer = null;
+    function schedule() {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(apply, 120);
+    }
+    function start() {
+      apply();
+      try {
+        if (window.MutationObserver && document.body) {
+          new MutationObserver(schedule).observe(document.body, {
+            childList: true, subtree: true
+          });
+        }
+      } catch (_) {}
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else {
+      start();
+    }
+    window.__synergyComboOfferApply = apply;
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === combo offer badge end === */
+
+/* === instant catalog sync (owner 2026-12-16) ===
+   «خلي المزامنة فورية بس اخفي شغلة»: when the owner hides (or
+   unhides/edits) an item in admin and publishes, customer views
+   must update immediately instead of showing the stale
+   localStorage cache until the next visit.
+
+   How: poll the tiny catalog_state.updated_at stamp every 15s
+   while the page is visible (plus instantly on focus /
+   visibilitychange / online). Only when the stamp changes do we
+   fetch the full payload (no-store) and swap it in mid-session,
+   preserving the customer's cart quantities; items that became
+   hidden are zeroed out of the cart. On open we also apply the
+   loader's fresh copy if it differs from what rendered from
+   cache. Rep mode syncs too; only an open edit modal blocks the swap.
+   No name/price changes of our own, no reload loops.
+   Reversible: delete this block. */
+(function () {
+  'use strict';
+  try {
+    if (window.__synergyInstantSync) return;
+    window.__synergyInstantSync = true;
+
+    var SB_URL = 'https://bxnthcgjqmfsbclgnohc.supabase.co';
+    var SB_KEY = 'sb_publishable_Uz4sLkMCZQACedWAHDoTmg_rSTxwt1e';
+    var CACHE_KEY = 'synergy_cloud_catalog_cache_v1';
+    var POLL_MS = 15000;
+    var lastStamp = null;
+    var checking = false;
+    var lastSignature = '';
+
+    function headers() {
+      return { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY };
+    }
+    function repEditing() {
+      /* Owner 2026-12-16 («طبعا صلحها»): rep mode must sync the
+         catalog too — blocking all of rep mode left the phone on a
+         stale cache (9 hidden vs cloud/tablet 11). Only an actually
+         open product-edit modal blocks the swap, so an in-progress
+         edit is never overwritten mid-typing. */
+      try {
+        var modal = document.getElementById('productEditModal');
+        if (modal) {
+          var style = window.getComputedStyle(modal);
+          if (style && style.display !== 'none' &&
+              style.visibility !== 'hidden') return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+    function signature(products) {
+      var h = 0;
+      var str = products.map(function (p) {
+        return p ? [p.id, p.isHidden ? 1 : 0, p.name,
+          p.unitPriceUSD, p.customBoxPriceUSD, p.piecesBox,
+          p.customBoxQty, p.pack].join('|') : '';
+      }).join(';');
+      for (var i = 0; i < str.length; i++) {
+        h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+      }
+      return products.length + ':' + h;
+    }
+    function writeCache(products) {
+      try {
+        window.localStorage.setItem(CACHE_KEY,
+          JSON.stringify({ savedAt: Date.now(), products: products }));
+      } catch (_) {
+        try {
+          var slim = products.map(function (p) {
+            if (p && typeof p.image === 'string' &&
+                p.image.indexOf('data:') === 0) {
+              var copy = {};
+              for (var k in p) copy[k] = p[k];
+              copy.image = '';
+              return copy;
+            }
+            return p;
+          });
+          window.localStorage.setItem(CACHE_KEY,
+            JSON.stringify({ savedAt: Date.now(), products: slim }));
+        } catch (__) {}
+      }
+    }
+    function applyProducts(products) {
+      if (!Array.isArray(products) || !products.length) return false;
+      if (repEditing()) return false;
+      /* داريلو hidden by owner 2026-12-17; cloud flag still false
+         (his admin hide was overwritten by the old force-visible
+         normalization), so normalize to hidden on every device:
+         customer filter + rep badge/count agree. A later rep
+         publish writes isHidden=true to the cloud. */
+      products.forEach(function (p) {
+        if (p && String(p.id) === '1795526297792') p.isHidden = true;
+      });
+      try {
+        if (typeof window.__synergyFixLargePectolBox === 'function') {
+          window.__synergyFixLargePectolBox(products);
+        }
+      } catch (_) {}
+      var sig = signature(products);
+      if (sig === lastSignature) return false;
+      var old = [];
+      try {
+        if (typeof currentProducts !== 'undefined' &&
+            Array.isArray(currentProducts)) old = currentProducts;
+      } catch (_) {}
+      if (old.length && signature(old) === sig) {
+        lastSignature = sig;
+        return false;
+      }
+      var cartById = {};
+      old.forEach(function (p) {
+        if (p && (Number(p.orderedQty) > 0 || p.selectedFlavor ||
+            (p.flavorQuantities &&
+             Object.keys(p.flavorQuantities).length))) {
+          cartById[String(p.id)] = p;
+        }
+      });
+      products.forEach(function (p) {
+        if (!p) return;
+        var prev = cartById[String(p.id)];
+        if (p.isHidden) {
+          p.orderedQty = 0;
+          p.flavorQuantities = {};
+          p.selectedFlavor = null;
+        } else if (prev) {
+          p.orderedQty = prev.orderedQty;
+          p.flavorQuantities = prev.flavorQuantities;
+          p.selectedFlavor = prev.selectedFlavor;
+        }
+      });
+      try { currentProducts = products; } catch (_) { return false; }
+      lastSignature = sig;
+      writeCache(products);
+      try {
+        if (typeof rebuildProductIndex === 'function') {
+          rebuildProductIndex();
+        }
+      } catch (_) {}
+      try {
+        if (typeof buildCompanyTabs === 'function') buildCompanyTabs();
+      } catch (_) {}
+      try {
+        if (typeof renderCatalog === 'function') renderCatalog();
+      } catch (_) {}
+      return true;
+    }
+    function fetchPayload() {
+      return fetch(SB_URL +
+        '/rest/v1/catalog_state?select=payload,updated_at&id=eq.main',
+        { method: 'GET', headers: headers(), cache: 'no-store' })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
+        .then(function (rows) {
+          var row = rows && rows[0];
+          if (!row) return;
+          if (row.updated_at) lastStamp = row.updated_at;
+          var products = row.payload && row.payload.products;
+          applyProducts(products);
+        });
+    }
+    function check() {
+      if (checking || repEditing()) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (document.hidden) return;
+      checking = true;
+      fetch(SB_URL +
+        '/rest/v1/catalog_state?select=updated_at&id=eq.main',
+        { method: 'GET', headers: headers(), cache: 'no-store' })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
+        .then(function (rows) {
+          var stamp = rows && rows[0] && rows[0].updated_at;
+          if (!stamp) return null;
+          if (lastStamp === null) {
+            /* First check after open: always fetch the payload once
+               and apply if it differs from what rendered (stale
+               tablet caches showed hidden items the phone did not).
+               applyProducts no-ops when signature matches. */
+            lastStamp = stamp;
+            return fetchPayload();
+          }
+          if (stamp !== lastStamp) return fetchPayload();
+          return null;
+        })
+        .catch(function () {})
+        .then(function () { checking = false; });
+    }
+    function start() {
+      /* Apply the loader's fresh copy on open if the page rendered
+         from a stale cache (the old behaviour stored it for the
+         next visit only). */
+      try {
+        var fresh = window.__synergyCloudCatalogFreshPromise;
+        if (fresh && typeof fresh.then === 'function') {
+          fresh.then(function (products) {
+            if (products) {
+              /* Wait a beat so first render/cart restore settles. */
+              window.setTimeout(function () {
+                applyProducts(products);
+              }, 600);
+            }
+          }).catch(function () {});
+        }
+      } catch (_) {}
+      check();
+      window.setInterval(check, POLL_MS);
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) check();
+      });
+      window.addEventListener('focus', check);
+      window.addEventListener('online', check);
+      window.__synergyInstantSyncCheck = check;
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else {
+      start();
+    }
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === instant catalog sync end === */
+
+(function () { try {
+  /* NO auto-reload at all (owner 2026-12-17: «حتى بدون مواد
+     ما بدي أحدث»): always blocked, empty cart or not, idle
+     or not. Manual rep update button is unaffected. */
+  window.__synergyAutoReloadBlocked = function () { return true; };
+} catch (_) {} })();
+/* === NO force-update (owner 2026-12-17) ===
+   «حتى بدون مواد ما بدي أحدث»: no version check, no focus/
+   visibility/online/interval check, and no automatic reload
+   ever while the page is open — empty cart included. A new
+   shell applies on the next manual open, or via the manual
+   rep/public update button (performSiteUpdate). Catalog data
+   sync without reload is untouched. Build stamp only: */
+(function () {
+  try {
+    /* Keep the loader's current build stamp; never overwrite
+       it with a stale hardcoded one (it read v61 on v65). */
+    if (!window.__synergyBuild) {
+      window.__synergyBuild = 'synergy-sw-v70';
+    }
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === no force-update end === */
+
+/* === admin hidden-badge guard (2026-12-16) ===
+   عيسى tablet photo: blue+green سمينت both shown with admin
+   controls (إخفاء/تعديل/حذف) = rep/admin mode, where hidden
+   items legitimately show — but the «🙈 مخفية» pill was too
+   small to notice, so it looked like a sync failure. In rep
+   mode only: make the badge big and explicit
+   («🙈 مخفية عن الزبائن»), dim the card with a dashed outline,
+   and add the badge if the page render missed it. Customer
+   view untouched (hidden cards are purged there anyway). */
+(function () {
+  try {
+    var FORCE_VISIBLE = {}; // emptied 2026-12-17, owner: nothing force-visible
+    function repMode() {
+      try {
+        return typeof isCustomerMode !== 'undefined' &&
+          isCustomerMode === false;
+      } catch (_) { return false; }
+    }
+    function injectStyle() {
+      if (document.getElementById('synergy-hidden-badge-style')) return;
+      var st = document.createElement('style');
+      st.id = 'synergy-hidden-badge-style';
+      st.textContent =
+        '.hidden-status-pill,.badge-hidden{' +
+        'font-size:1rem !important;font-weight:900 !important;' +
+        'padding:8px 14px !important;border-radius:999px !important;' +
+        'background:#dc2626 !important;color:#fff !important;' +
+        'display:inline-flex !important;align-items:center;' +
+        'gap:6px;box-shadow:0 2px 8px rgba(220,38,38,.45)}' +
+        '.synergy-admin-hidden-card{opacity:.72 !important;' +
+        'outline:3px dashed #dc2626 !important;' +
+        'outline-offset:-3px}' +
+        '.synergy-admin-hidden-badge{' +
+        'display:flex;align-items:center;justify-content:center;' +
+        'gap:6px;background:#dc2626;color:#fff;font-weight:900;' +
+        'font-size:1rem;padding:10px 14px;border-radius:12px;' +
+        'margin:8px;min-height:44px;text-align:center}';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    function hiddenTitles() {
+      var titles = {};
+      try {
+        if (typeof currentProducts !== 'undefined' &&
+            Array.isArray(currentProducts)) {
+          currentProducts.forEach(function (p) {
+            if (p && p.isHidden && !FORCE_VISIBLE[String(p.id)] &&
+                p.name) titles[String(p.name).trim()] = true;
+          });
+        }
+      } catch (_) {}
+      return titles;
+    }
+    function scan() {
+      if (!document.body) return;
+      /* Normalize returned-from-hiding items in the live list too:
+         a device whose catalog swap was blocked (stale cache) still
+         counted بيكتول/داريلو hidden (tablet 11 vs phone 9). */
+      try {
+        if (typeof currentProducts !== 'undefined' &&
+            Array.isArray(currentProducts)) {
+          var changed = false;
+          currentProducts.forEach(function (p) {
+            if (p && p.isHidden && FORCE_VISIBLE[String(p.id)]) {
+              p.isHidden = false;
+              changed = true;
+            }
+          });
+          if (changed) {
+            if (typeof updateHiddenCountsUI === 'function') {
+              updateHiddenCountsUI();
+            }
+            if (typeof renderCatalog === 'function') renderCatalog();
+          }
+        }
+      } catch (_) {}
+      if (!repMode()) return;
+      injectStyle();
+      var titles = hiddenTitles();
+      document.querySelectorAll('.product-card').forEach(function (card) {
+        var pill = card.querySelector(
+          '.hidden-status-pill, .badge-hidden');
+        var titleEl = card.querySelector('.card-title');
+        var title = titleEl ? titleEl.textContent.trim() : '';
+        var isHiddenCard = !!pill || !!titles[title] ||
+          card.classList.contains('is-hidden-card');
+        if (!isHiddenCard) return;
+        card.classList.add('synergy-admin-hidden-card');
+        if (pill) {
+          if (pill.textContent.indexOf('عن الزبائن') === -1) {
+            pill.textContent = '🙈 مخفية عن الزبائن';
+          }
+        } else if (!card.querySelector('.synergy-admin-hidden-badge')) {
+          var badge = document.createElement('div');
+          badge.className = 'synergy-admin-hidden-badge';
+          badge.textContent = '🙈 مخفية عن الزبائن';
+          card.insertBefore(badge, card.firstChild);
+        }
+      });
+    }
+    var queued = false;
+    function queue() {
+      if (queued) return;
+      queued = true;
+      window.setTimeout(function () { queued = false; scan(); }, 80);
+    }
+    window.__synergyHiddenBadgeScan = scan;
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', queue);
+    } else {
+      queue();
+    }
+    try {
+      new MutationObserver(queue).observe(document.documentElement,
+        { childList: true, subtree: true });
+    } catch (_) {}
+    window.setInterval(queue, 3000);
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === admin hidden-badge guard end === */
+/* === tablet layout + order-log redesign guard start ===
+   Owner 2026-12-16: tablet cards huge (zoom look), order log
+   ugly, save log numbers in cloud. Cloud: history already syncs
+   to Supabase orders (admin-only RLS) — summary below reads the
+   synced local list; export is copy/WhatsApp of today's numbers.
+   No names/prices touched. */
+(function () {
+  try {
+    var st = document.createElement('style');
+    st.id = 'synergyTabletLogStyle';
+    st.textContent = [
+      '@media (min-width:641px) and (max-width:899px){',
+      ' .catalog-grid:not(.xl-feed-view):not(.list-view){display:grid !important;grid-template-columns:repeat(3,minmax(0,1fr)) !important;gap:12px !important}',
+      ' .card-hero-image-stage{max-height:210px !important}',
+      '}',
+      '@media (min-width:900px) and (max-width:1400px){',
+      ' .catalog-grid:not(.xl-feed-view):not(.list-view){display:grid !important;grid-template-columns:repeat(4,minmax(0,1fr)) !important;gap:14px !important}',
+      ' .card-hero-image-stage{max-height:230px !important}',
+      '}',
+      '#orderHistoryModal{direction:rtl}',
+      '#orderHistoryModal .modal-content,#orderHistoryModal>div{max-width:min(760px,96vw) !important;border-radius:18px !important}',
+      '#orderHistoryModal button{min-height:44px !important;border-radius:12px !important;font-weight:800 !important;padding:8px 14px !important}',
+      '#orderHistoryModal input,#orderHistoryModal select{min-height:44px !important;border-radius:12px !important;font-size:1rem !important}',
+      '#synergyRepOrdersList>div{border-radius:14px !important}',
+      '.synergy-log-summary{background:linear-gradient(135deg,#0f766e,#059669);color:#fff;border-radius:16px;padding:14px;margin:10px 0;direction:rtl;font-family:inherit}',
+      '.synergy-log-summary .nums{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}',
+      '.synergy-log-summary .num{background:rgba(255,255,255,.16);border-radius:12px;padding:8px 12px;min-width:104px}',
+      '.synergy-log-summary .num b{display:block;font-size:1.25rem;line-height:1.2}',
+      '.synergy-log-summary .num span{font-size:.78rem;opacity:.92}',
+      '.synergy-log-summary .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}',
+      '.synergy-log-summary .acts button,.synergy-log-summary .acts a{min-height:44px;border:0;border-radius:12px;padding:10px 16px;font:inherit;font-weight:900;cursor:pointer;background:#fff;color:#065f46;text-decoration:none;display:inline-flex;align-items:center}',
+      '.synergy-log-summary .cloud{font-size:.8rem;opacity:.95;margin-top:8px}'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(st);
+
+    var __dayFmt = null, __dayCache = {};
+    function damascusDay(ts) {
+      /* v57: one formatter + hour-bucket cache. Old code built
+         a new Intl.DateTimeFormat for EVERY order on EVERY
+         scan (256+ x every 4s/mutation) — main log jank. */
+      var bucket = Math.floor(ts / 3600000);
+      if (__dayCache[bucket]) return __dayCache[bucket];
+      try {
+        if (!__dayFmt) __dayFmt = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Damascus', year: 'numeric',
+          month: '2-digit', day: '2-digit'
+        });
+        __dayCache = {};
+        __dayCache[bucket] = __dayFmt.format(new Date(ts));
+        return __dayCache[bucket];
+      } catch (_) { return new Date(ts).toDateString(); }
+    }
+    function orderTs(o) {
+      var t = Number(o && o.timestamp);
+      if (t > 0) return t;
+      var m = String((o && o.id) || '').match(/^ord_(\d{13})/);
+      if (m) return Number(m[1]);
+      var p = Date.parse((o && o.createdAt) || '');
+      return p > 0 ? p : 0;
+    }
+    function todayOrders() {
+      var list = [];
+      try {
+        if (typeof ordersHistoryList !== 'undefined' &&
+            Array.isArray(ordersHistoryList)) list = ordersHistoryList;
+      } catch (_) {}
+      var today = damascusDay(Date.now());
+      var cutoff = Date.now() - 48 * 3600000; /* v57 prefilter */
+      /* Dedupe by id (keep the completed copy): a duplicated
+         local row must not double-count orders or totals. */
+      var byId = {};
+      list.forEach(function (o) {
+        var ts = o && orderTs(o);
+        if (!o || !ts || ts < cutoff ||
+            damascusDay(ts) !== today) return;
+        var id = String(o.id != null ? o.id : orderTs(o));
+        if (!byId[id] || (o.isCompleted && !byId[id].isCompleted)) {
+          byId[id] = o;
+        }
+      });
+      return Object.keys(byId).map(function (id) { return byId[id]; });
+    }
+    function totals(orders) {
+      var usd = 0, syp = 0;
+      orders.forEach(function (o) {
+        var u = Number(o.totalUSD) || 0;
+        var s = Number(o.totalSYP) || 0;
+        if (!s && u) s = u * (Number(o.exchangeRate) || 15900);
+        usd += u; syp += s;
+      });
+      return { usd: usd, syp: syp };
+    }
+    function summaryText() {
+      var orders = todayOrders();
+      var done = orders.filter(function (o) { return o.isCompleted; });
+      var t = totals(done); /* always تم الطلب, never jumps meaning */
+      var lines = ['📒 سجل طلبات سينرجي — اليوم ' + damascusDay(Date.now()),
+        'الطلبات: ' + orders.length + ' (تم الطلب: ' + done.length + ')',
+        'مجموع تم الطلب: $' + t.usd.toFixed(2) + ' | ' +
+          Math.round(t.syp).toLocaleString('en-US') + ' ل.س', ''];
+      orders.forEach(function (o, i) {
+        lines.push((i + 1) + '. ' + String(o.name || 'زبون') +
+          ' — $' + (Number(o.totalUSD) || 0).toFixed(2) +
+          (o.isCompleted ? ' ✅' : ''));
+      });
+      return lines.join('\n');
+    }
+    function renderSummary(host) {
+      if (!host) return;
+      /* v57: cheap signature; unchanged list = zero work */
+      var __list = [];
+      try {
+        if (typeof ordersHistoryList !== 'undefined' &&
+            Array.isArray(ordersHistoryList)) __list = ordersHistoryList;
+      } catch (_) {}
+      var __done = 0, __sum = 0;
+      __list.forEach(function (o) {
+        if (o && o.isCompleted) { __done++; __sum += Number(o.totalUSD) || 0; }
+      });
+      var __sig = __list.length + '|' + __done + '|' +
+        __sum.toFixed(2) + '|' + damascusDay(Date.now());
+      var __box0 = host.querySelector(':scope > .synergy-log-summary');
+      if (__box0 && __box0.__sig57 === __sig) return;
+      var orders = todayOrders();
+      var done = orders.filter(function (o) { return o.isCompleted; });
+      var t = totals(done); /* always تم الطلب, never jumps meaning */
+      var box = host.querySelector(':scope > .synergy-log-summary');
+      if (!box) {
+        box = document.createElement('div');
+        box.className = 'synergy-log-summary';
+        host.insertBefore(box, host.firstChild);
+      }
+      /* v51 owner-approved declutter: two lines only. Full
+         numbers stay in copy/WhatsApp text (summaryText). */
+      var sypShort = t.syp >= 1e6
+        ? (t.syp / 1e6).toFixed(2) + ' مليون ل.س'
+        : t.syp >= 1e3
+          ? (t.syp / 1e3).toFixed(1) + ' ألف ل.س'
+          : Math.round(t.syp).toLocaleString('en-US') + ' ل.س';
+      var html = '<b style="font-size:1.05rem">اليوم: ' +
+        orders.length + ' طلبات · تم الطلب ' + done.length + '</b>' +
+        '<div class="nums">' +
+        '<div class="num"><b>$' + t.usd.toFixed(2) + '</b><span>مجموع تم الطلب</span></div>' +
+        '<div class="num"><b>' + sypShort + '</b><span>بالليرة</span></div>' +
+        '</div><div class="cloud">☁️ السجل بينحفظ وبينزامن بالسحابة لحاله</div>' +
+        '<div class="acts"><button type="button" class="synergy-log-copy">📋 انسخ الأرقام</button>' +
+        '<a class="synergy-log-wa" target="_blank" rel="noopener">💬 ابعت واتساب</a></div>';
+      box.__sig57 = __sig;
+      if (box.__html !== html) {
+        box.__html = html;
+        box.innerHTML = html;
+        var wa = box.querySelector('.synergy-log-wa');
+        if (wa) wa.href = 'https://wa.me/?text=' +
+          encodeURIComponent(summaryText());
+        var cp = box.querySelector('.synergy-log-copy');
+        if (cp) cp.addEventListener('click', function () {
+          var txt = summaryText();
+          function doneToast() {
+            try {
+              if (typeof showToast === 'function') {
+                showToast('📋 اننسخت أرقام السجل');
+              }
+            } catch (_) {}
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(txt).then(doneToast, doneToast);
+          } else { doneToast(); }
+        });
+      }
+    }
+    /* v56: owner «عم يصير خطا وانا بقلب سجل عم قلب» — guards
+       must never write DOM while he is scrolling the log.
+       Shared busy flag: modal open + scroll/touch/wheel in the
+       last 700ms. Other log guards check it and defer (their
+       intervals retry); zero writes mid-scroll = no jump. */
+    if (!window.__synergyModalBusy) {
+      window.__synergyModalScrollAt = 0;
+      var markScroll = function () {
+        var m = document.getElementById('orderHistoryModal');
+        if (m && m.classList.contains('active')) {
+          window.__synergyModalScrollAt = Date.now();
+        }
+      };
+      try {
+        document.addEventListener('scroll', markScroll, true);
+        document.addEventListener('touchmove', markScroll,
+          { capture: true, passive: true });
+        document.addEventListener('wheel', markScroll,
+          { capture: true, passive: true });
+      } catch (_) {}
+      window.__synergyModalBusy = function () {
+        var m = document.getElementById('orderHistoryModal');
+        return !!(m && m.classList.contains('active') &&
+          Date.now() - (window.__synergyModalScrollAt || 0) < 700);
+      };
+      window.__synergyModalOpen = function () {
+        var m = document.getElementById('orderHistoryModal');
+        return !!(m && m.classList.contains('active'));
+      };
+    }
+    function scan() {
+      if (window.__synergyModalBusy()) return;
+      var modal = document.getElementById('orderHistoryModal');
+      if (modal && modal.classList.contains('active')) {
+        renderSummary(modal.querySelector('.modal-box,.modal-content') || modal);
+      }
+      var rep = document.getElementById('synergyRepOrdersList');
+      if (rep && rep.parentNode) renderSummary(rep.parentNode);
+    }
+    var queued = false;
+    function queue() {
+      if (queued) return;
+      queued = true;
+      window.setTimeout(function () { queued = false; scan(); }, 120);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', queue);
+    } else { queue(); }
+    try {
+      new MutationObserver(queue).observe(document.documentElement,
+        { childList: true, subtree: true });
+    } catch (_) {}
+    window.setInterval(queue, 10000); /* v57 throttle */
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === tablet layout + order-log redesign guard end === */
+
+/* === order-log simplify guard start ===
+   Owner 2026-12-16: «كتير معجوق لسا، تم الطلب وسجل».
+   Drastic declutter, functions kept: compact one-line summary,
+   copy/WhatsApp/cloud behind «⋯ المزيد», تم الطلب primary big,
+   سجل secondary, rep-panel secondary actions behind one menu. */
+(function () {
+  try {
+    var st = document.createElement('style');
+    st.id = 'synergyLogSimpleStyle';
+    st.textContent = [
+      /* compact summary: one row, no big boxes */
+      '.synergy-log-summary{padding:10px 12px !important;border-radius:14px !important}',
+      '.synergy-log-summary>b{font-size:.95rem !important}',
+      '.synergy-log-summary .nums{gap:6px !important;margin-top:6px !important;flex-wrap:nowrap !important;overflow-x:auto}',
+      '.synergy-log-summary .num{min-width:0 !important;flex:1;padding:6px 8px !important;border-radius:10px !important;text-align:center}',
+      '.synergy-log-summary .num b{font-size:1rem !important;display:inline !important}',
+      '.synergy-log-summary .num span{font-size:.7rem !important;display:block}',
+      '.synergy-log-summary .cloud{display:none !important}',
+      '.synergy-log-summary .acts{display:none !important;margin-top:8px !important}',
+      '.synergy-log-summary.open .acts{display:flex !important}',
+      '.synergy-log-summary.open .cloud{display:block !important}',
+      '.synergy-log-more{float:left;background:rgba(255,255,255,.2);color:#fff;border:0;border-radius:10px;min-height:36px;padding:6px 12px;font:inherit;font-weight:900;cursor:pointer}',
+      /* تم الطلب primary, neighbours quiet */
+      '#activeInvoiceQuickBar{display:flex !important;gap:8px !important;align-items:stretch !important}',
+      '#btnQuickCompleteOrder{flex:2 !important;min-height:52px !important;font-size:1.1rem !important;font-weight:900 !important;border-radius:14px !important;background:#059669 !important;color:#fff !important;border:0 !important}',
+      '#activeInvoiceQuickBar button:not(#btnQuickCompleteOrder){flex:1;opacity:.75;font-size:.85rem !important;border-radius:12px !important}',
+      /* log modal: calm, roomy list, quiet secondary buttons */
+      '#orderHistoryModal .modal-content,#orderHistoryModal>div{max-width:min(560px,96vw) !important;padding:12px !important}',
+      '#orderHistoryModal button{min-height:40px !important;padding:6px 10px !important;font-size:.9rem !important}',
+      '#synergyHistSyncStatus{font-size:.7rem !important;opacity:.7;padding:2px 4px !important}',
+      /* rep panel: سجل secondary clear, rest behind المزيد */
+      '#synergyRepOrders{border:2px solid #059669 !important;color:#065f46 !important;font-weight:900 !important;min-height:48px !important}',
+      '.synergy-panel-more{width:100%;min-height:44px;border:0;border-radius:12px;background:#f1f5f9;color:#475569;font:inherit;font-weight:800;cursor:pointer;margin-top:8px}',
+      '.synergy-secondary-hidden{display:none !important}'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(st);
+
+    function declutterSummary() {
+      document.querySelectorAll('.synergy-log-summary').forEach(function (box) {
+        if (box.querySelector('.synergy-log-more')) return;
+        var b = document.createElement('button');
+        b.type = 'button'; b.className = 'synergy-log-more';
+        b.textContent = '⋯ المزيد';
+        b.addEventListener('click', function () {
+          box.classList.toggle('open');
+          b.textContent = box.classList.contains('open') ? 'إخفاء' : '⋯ المزيد';
+        });
+        box.insertBefore(b, box.firstChild);
+      });
+    }
+    function declutterPanel() {
+      var orders = document.getElementById('synergyRepOrders');
+      if (!orders || document.getElementById('synergyPanelMore')) return;
+      var ids = ['synergyRepPublish','synergyRepOffline','synergyRepDeleted',
+                 'synergyRepUpdate','synergyRepOpen','synergyRepLogout'];
+      var els = ids.map(function (id) { return document.getElementById(id); })
+                   .filter(Boolean);
+      if (!els.length) return;
+      els.forEach(function (el) { el.classList.add('synergy-secondary-hidden'); });
+      var more = document.createElement('button');
+      more.type = 'button'; more.id = 'synergyPanelMore';
+      more.className = 'synergy-panel-more'; more.textContent = '⋯ المزيد';
+      more.addEventListener('click', function () {
+        var open = els[0].classList.toggle('synergy-secondary-hidden') === false;
+        els.slice(1).forEach(function (el) {
+          el.classList.toggle('synergy-secondary-hidden', !open);
+        });
+        more.textContent = open ? 'إخفاء' : '⋯ المزيد';
+      });
+      orders.parentNode.insertBefore(more, orders.nextSibling);
+    }
+    function scan() { declutterSummary(); declutterPanel(); }
+    var queued = false;
+    function queue() {
+      if (queued) return; queued = true;
+      window.setTimeout(function () { queued = false; scan(); }, 120);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', queue);
+    } else { queue(); }
+    try {
+      new MutationObserver(queue).observe(document.documentElement,
+        { childList: true, subtree: true });
+    } catch (_) {}
+    window.setInterval(queue, 10000); /* v57 throttle */
+  } catch (_) {}
+})();
+/* === order-log simplify guard end === */
+
+/* === order-log inside declutter start ===
+   v58 owner: «شغلة تخفي الازرار ما حلوة. حط كبسة وحدة مبينة.
+   عم يختفوا ويطلعوا بشكل عشوائي».
+   Flicker root cause: shell rerenders list innerHTML -> fresh
+   buttons painted visible, old guard classified them only after
+   150ms debounce and skipped while scrolling (busy flag), so
+   buttons appeared then vanished at random times.
+   Stable design: per order ONE visible row = big primary
+   (✅ تم الطلب, or ↩️ إرجاع when done) + one ⋯ button; ⋯ toggles
+   a stable expanded panel with the rest. Classification runs
+   synchronously inside MutationObserver (pre-paint microtask,
+   no debounce, no scroll/busy skip), each card marked once;
+   repeat scans do zero DOM writes. CSS does the hiding.
+   Card-tap toggle removed (random-feeling). Functions untouched. */
+(function () {
+  try {
+    var st = document.createElement('style');
+    st.id = 'synergyLogInsideStyle';
+    st.textContent = [
+      '#orderHistoryModal .synergy-extra-btn{display:none !important}',
+      '#orderHistoryModal .synergy-expanded .synergy-extra-btn{display:inline-flex !important}',
+      '#orderHistoryModal .synergy-order-card{border-radius:14px !important;padding:10px 12px !important;margin:8px 0 !important}',
+      '#orderHistoryModal .synergy-done-big{display:block !important;width:100% !important;min-height:52px !important;font-size:1.05rem !important;font-weight:900 !important;border-radius:14px !important;margin:8px 0 0 !important}',
+      '#orderHistoryModal .synergy-more-one{display:block !important;width:100% !important;min-height:44px !important;font-size:1.1rem !important;font-weight:900 !important;border-radius:14px !important;margin:6px 0 0 !important;opacity:.85}',
+      '.synergy-log-hint{font-size:.78rem;color:#64748b;font-weight:700;padding:4px 2px}'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(st);
+    var PRIMARY = /✅ تم الطلب|↩️?\s*إرجاع/;
+    function cardOf(btn, list) {
+      var el = btn.closest ? btn.closest('.history-card') : null;
+      if (el) return el;
+      el = btn.parentElement;
+      var best = el, hops = 0;
+      while (el && el !== list && hops < 4) {
+        if (el.querySelectorAll('button').length >= 2 &&
+            (el.textContent || '').length > 20) best = el;
+        el = el.parentElement; hops++;
+      }
+      return best;
+    }
+    function processCard(card) {
+      if (!card || card.__synergyV58) return 0;
+      card.__synergyV58 = true;
+      var writes = 0;
+      if (!card.classList.contains('synergy-order-card')) {
+        card.classList.add('synergy-order-card'); writes++;
+      }
+      var primary = null;
+      card.querySelectorAll('button').forEach(function (btn) {
+        if (btn.classList.contains('synergy-more-one')) return;
+        if (!primary && PRIMARY.test((btn.textContent || '').trim())) {
+          primary = btn;
+          if (!btn.classList.contains('synergy-done-big')) {
+            btn.classList.add('synergy-done-big'); writes++;
+          }
+          if (btn.classList.contains('synergy-extra-btn')) {
+            btn.classList.remove('synergy-extra-btn'); writes++;
+          }
+        } else if (!btn.classList.contains('synergy-extra-btn')) {
+          btn.classList.add('synergy-extra-btn'); writes++;
+        }
+      });
+      if (!card.querySelector(':scope .synergy-more-one')) {
+        var more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'synergy-more-one';
+        more.textContent = '⋯ المزيد';
+        more.setAttribute('aria-label', 'المزيد');
+        more.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          card.classList.toggle('synergy-expanded');
+        });
+        card.appendChild(more); writes++;
+      }
+      return writes;
+    }
+    function scan() {
+      var modal = document.getElementById('orderHistoryModal');
+      if (!modal || !modal.classList.contains('active')) return 0;
+      var list = document.getElementById('orderHistoryListContainer');
+      if (!list) return 0;
+      var writes = 0;
+      if (!modal.querySelector('.synergy-log-hint')) {
+        var hint = document.createElement('div');
+        hint.className = 'synergy-log-hint';
+        hint.textContent = '⋯ للمزيد بكل طلب';
+        var box = modal.querySelector('.modal-content,.modal-box') || modal;
+        box.insertBefore(hint, box.children[1] || null); writes++;
+      }
+      var cards = list.querySelectorAll('.history-card');
+      if (cards.length) {
+        cards.forEach(function (c) { writes += processCard(c); });
+      } else {
+        /* fallback shell without .history-card: group by button card */
+        var seen = [];
+        list.querySelectorAll('button').forEach(function (btn) {
+          var c = cardOf(btn, list);
+          if (c && seen.indexOf(c) === -1) { seen.push(c); writes += processCard(c); }
+        });
+      }
+      return writes;
+    }
+    /* Synchronous in observer callback = before next paint, so a
+       rerendered list is classified before buttons can flash.
+       No debounce, no busy/scroll skip, no interval. */
+    try {
+      new MutationObserver(function (records) {
+        var list = document.getElementById('orderHistoryListContainer');
+        if (!list) return;
+        for (var i = 0; i < records.length; i++) {
+          var t = records[i].target;
+          if (t === list || (t && list.contains && list.contains(t))) {
+            scan(); return;
+          }
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    } catch (_) {}
+    /* safety net only (modal class-open with pre-rendered list);
+       stable state = zero writes, so nothing flickers */
+    window.setInterval(scan, 8000);
+    scan();
+    window.__synergyLogV58 = { scan: scan };
+  } catch (_) {}
+})();
+/* === order-log inside declutter end === */
+
+/* === invoice items grouped by company start ===
+   Owner 2026-12-16: «ترتيب المواد حسب الشركة بالفاتورة».
+   Invoice preview + order-log details: item rows sorted/grouped
+   by brand (text before « / ») with a company header. WhatsApp
+   order text: numbered lines regrouped under company headers,
+   renumbered. Totals/prices untouched. */
+(function () {
+  try {
+    var st = document.createElement('style');
+    st.id = 'synergyCompanyGroupStyle';
+    st.textContent = [
+      '.synergy-company-head{font-weight:900;background:#ecfdf5;color:#065f46;padding:6px 10px;border-radius:10px;margin:10px 0 4px;font-size:.95rem}',
+      'tr.synergy-company-head td{font-weight:900;background:#ecfdf5;color:#065f46;padding:6px 10px}'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(st);
+
+    function brandOf(text) {
+      /* v56: invoice row textContent glues cells («1مينتوس /…»,
+         no dot/space after the number) — strip a bare leading
+         number too, else every row became its own «company» */
+      var m = String(text || '').match(
+        /^\s*(?:\d+[.)]?\s*)?([^\/\n\d]{1,40}?)\s*\//);
+      return m ? m[1].trim() : '';
+    }
+    function regroupText(text) {
+      var lines = String(text || '').split('\n');
+      var idx = [];
+      lines.forEach(function (l, i) {
+        if (/^\s*\d+[.)]\s+/.test(l) && brandOf(l)) idx.push(i);
+      });
+      if (idx.length < 2) return text;
+      var items = idx.map(function (i) {
+        return { brand: brandOf(lines[i]),
+                 line: lines[i].replace(/^\s*\d+[.)]\s+/, '') };
+      });
+      var order = [];
+      items.forEach(function (it) {
+        if (order.indexOf(it.brand) === -1) order.push(it.brand);
+      });
+      var out = [], n = 0;
+      order.forEach(function (b) {
+        out.push('*' + b + '*');
+        items.filter(function (it) { return it.brand === b; })
+          .forEach(function (it) { out.push((++n) + '. ' + it.line); });
+      });
+      var head = lines.slice(0, idx[0]);
+      var tail = lines.slice(idx[idx.length - 1] + 1);
+      return head.concat(out, tail).join('\n');
+    }
+    var origOpen = window.open;
+    window.open = function (url) {
+      try {
+        if (typeof url === 'string' && url.indexOf('wa.me') !== -1 &&
+            url.indexOf('text=') !== -1) {
+          var parts = url.split('text=');
+          var decoded = decodeURIComponent(parts.slice(1).join('text='));
+          url = parts[0] + 'text=' +
+            encodeURIComponent(regroupText(decoded));
+        }
+      } catch (_) {}
+      return origOpen.apply(window, [url].concat(
+        Array.prototype.slice.call(arguments, 1)));
+    };
+
+    function sortRows(container) {
+      if (!container) return;
+      var rows = Array.prototype.slice.call(
+        container.querySelectorAll('tr, .inv-item, .invoice-item, [class*=order-item]'));
+      rows = rows.filter(function (r) {
+        /* v56 owner «اصناف فاتورة»: never regroup invoice items
+           inside the order log — moving rows there broke row
+           numbers, company heads rendered as squeezed grid rows
+           under record-items CSS, and repeated moves fought
+           scrolling. Log items keep shell order + clean record
+           display; grouping stays in invoice preview + WhatsApp
+           text only. Totals untouched either way. */
+        if (r.closest && r.closest(
+          '#orderHistoryModal,.history-invoice-img-wrap')) return false;
+        return brandOf(r.textContent) &&
+          !r.classList.contains('synergy-company-head');
+      });
+      if (rows.length < 2) return;
+      var parent = rows[0].parentNode;
+      if (!parent || rows.some(function (r) { return r.parentNode !== parent; })) return;
+      var order = [];
+      rows.forEach(function (r) {
+        var b = brandOf(r.textContent);
+        if (order.indexOf(b) === -1) order.push(b);
+      });
+      /* v56 ROOT CAUSE of log scroll error: old sig stored ALL
+         children text (heads included) but compared against
+         rows-only text, so it never matched — every scan
+         removed heads and re-inserted every row (DOM moves),
+         retriggering the MutationObserver forever: reflow +
+         scroll jump while flipping the log. Now: compute the
+         grouped row order first; if rows already in that order
+         with heads present, ZERO writes. Store grouped sig. */
+      var grouped = [];
+      order.forEach(function (b) {
+        rows.filter(function (r) { return brandOf(r.textContent) === b; })
+          .forEach(function (r) { grouped.push(r); });
+      });
+      var groupedSig = grouped.map(function (r) {
+        return r.textContent.trim();
+      }).join('|');
+      var heads = parent.querySelectorAll('.synergy-company-head');
+      if (parent.__synergyGroupSig === groupedSig &&
+          heads.length === order.length) return;
+      var alreadyGrouped = grouped.every(function (r, i) {
+        return rows[i] === r;
+      });
+      if (alreadyGrouped && heads.length === order.length) {
+        parent.__synergyGroupSig = groupedSig;
+        return;
+      }
+      parent.querySelectorAll('.synergy-company-head').forEach(function (h) { h.remove(); });
+      var anchor = rows[rows.length - 1].nextSibling;
+      order.forEach(function (b) {
+        var head;
+        if (rows[0].tagName === 'TR') {
+          head = document.createElement('tr');
+          head.innerHTML = '<td colspan="10">' + b + '</td>';
+        } else {
+          head = document.createElement('div');
+          head.textContent = b;
+        }
+        head.className = 'synergy-company-head';
+        parent.insertBefore(head, anchor);
+        rows.filter(function (r) { return brandOf(r.textContent) === b; })
+          .forEach(function (r) { parent.insertBefore(r, anchor); });
+      });
+      parent.__synergyGroupSig = groupedSig;
+    }
+    function scan() {
+      if (window.__synergyModalBusy &&
+          window.__synergyModalBusy()) return;
+      var inv = document.getElementById('invCustomerNameInput');
+      if (inv) sortRows(inv.closest('.modal-overlay,.modal,section,div'));
+      /* v56: no sortRows(orderHistoryModal) — see filter above.
+         One-time cleanup of heads v55 may have left in log items. */
+      var modal = document.getElementById('orderHistoryModal');
+      if (modal && !modal.__synergyHeadsCleaned) {
+        modal.__synergyHeadsCleaned = true;
+        modal.querySelectorAll('.synergy-company-head')
+          .forEach(function (h) { h.remove(); });
+      }
+    }
+    var queued = false;
+    function queue() {
+      if (queued) return; queued = true;
+      window.setTimeout(function () { queued = false; scan(); }, 200);
+    }
+    try {
+      new MutationObserver(queue).observe(document.documentElement,
+        { childList: true, subtree: true });
+    } catch (_) {}
+    window.setInterval(queue, 10000); /* v57 throttle */
+    window.__synergyCompanyGroup = { regroupText: regroupText, brandOf: brandOf };
+  } catch (_) {}
+})();
+/* === invoice items grouped by company end === */
+
+/* === WhatsApp status image, ALL products (owner 2026-12-16) ===
+   «بدي لكل المنتجات»: rep/admin button on every product
+   card/details; canvas 1080x1920 with the product's REAL
+   catalog image unchanged (contain, no crop/redesign), exact
+   name, pack text. No prices («بلا أسعار»), no phone number («شيل الرقم»).
+   Combo keeps its approved فخامة image below.
+   «إذا في عرض اعمل صورة مع شرح العرض», then «مو نفس يلي بعتها
+   ما دخلها بالمنتج، بدي ما تغير تفاصيل»: for an offer with an
+   approved image, the «📸 صورة حالة واتساب» button (rep/admin
+   mode only) shares/downloads THAT EXACT approved image — no
+   redraw, no changed details (format conversion webp->jpg only,
+   at native size, for WhatsApp). The approved combo image is
+   stored byte-exact (base64) in the repo at
+   status-images/eti-combo-status.webp.b64.txt and fetched on tap.
+   Future offers: set approvedImageUrl to their exact approved
+   image; without one, the fallback canvas uses the actual
+   product image + the exact offer details from OFFERS only.
+   Customers never see the button. Reversible: delete block. */
+(function () {
+  'use strict';
+  try {
+    if (window.__synergyStatusImage) return;
+    window.__synergyStatusImage = true;
+
+    var OFFERS = [
+      {
+        id: 'eti-combo',
+        match: function (title) {
+          return title.indexOf('كومبو') !== -1 &&
+            title.indexOf('44.5') !== -1;
+        },
+        headline: 'عرض كومبو إيتي',
+        offerLine: '10 علب + 2 مجانًا',
+        buy: 10, free: 2, piecesPerBox: 24,
+        note: 'بلا حسم نقدي',
+        approvedImageUrl: 'https://raw.githubusercontent.com/' +
+          'essa332211-source/synergy-catalog-site/main/' +
+          'status-images/eti-combo-status.webp.b64.txt'
+      }
+    ];
+
+    function repMode() {
+      /* URGENT 2026-12-16 «الغي بوضع الزبون بسرعة»: status button
+         ONLY when rep/admin mode is explicitly active. A saved
+         session alone must NOT show it in customer view. */
+      try {
+        return typeof isCustomerMode !== 'undefined' &&
+          isCustomerMode === false;
+      } catch (_) { return false; }
+    }
+    function rate() {
+      try {
+        if (typeof exchangeRate !== 'undefined' &&
+            Number(exchangeRate) > 0) return Number(exchangeRate);
+      } catch (_) {}
+      var inp = document.getElementById('exchangeRateInput');
+      var v = inp ? Number(inp.value) : 0;
+      return v > 0 ? v : 15900;
+    }
+    function boxUsd(card) {
+      var found = ((card && card.textContent) || '')
+        .match(/\$\s*([0-9]+(?:\.[0-9]+)?)/g) || [];
+      var max = 0;
+      found.forEach(function (m) {
+        var n = Number(m.replace(/[^0-9.]/g, ''));
+        if (n > max) max = n;
+      });
+      return max > 0 ? max : 8.62;
+    }
+    function fmt(n) {
+      return Math.round(n).toLocaleString('en-US');
+    }
+    function toast(msg) {
+      try {
+        if (typeof showToast === 'function') { showToast(msg); return; }
+      } catch (_) {}
+    }
+
+    function loadProductImage(card, explicitSrc) {
+      return new Promise(function (resolve) {
+        var img = card ? card.querySelector('img') : null;
+        var src = explicitSrc || (img && (img.currentSrc || img.src));
+        if (!src) { resolve(null); return; }
+        fetch(src).then(function (r) {
+          if (!r.ok) throw new Error('img');
+          return r.blob();
+        }).then(function (blob) {
+          var url = URL.createObjectURL(blob);
+          var im = new Image();
+          im.onload = function () { resolve(im); };
+          im.onerror = function () { resolve(null); };
+          im.src = url;
+        }).catch(function () {
+          var im = new Image();
+          im.crossOrigin = 'anonymous';
+          im.onload = function () { resolve(im); };
+          im.onerror = function () { resolve(null); };
+          im.src = src;
+        });
+      });
+    }
+
+    function normName(x) {
+      return String(x || '').toLowerCase()
+        .replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه')
+        .replace(/شوكولا/g, 'شوكلا').replace(/نعناع/g, 'نعنع')
+        .replace(/[^\u0600-\u06FFa-z0-9.]+/g, ' ')
+        .replace(/\s+/g, ' ').trim();
+    }
+    function productForTitle(title) {
+      try {
+        if (typeof currentProducts === 'undefined' ||
+            !Array.isArray(currentProducts)) return null;
+        var nt = normName(title), best = null;
+        currentProducts.forEach(function (pr) {
+          if (!pr || !pr.name) return;
+          var np = normName(pr.name);
+          if (np === nt) best = pr;
+          else if (!best && nt && (np.indexOf(nt) !== -1 ||
+              nt.indexOf(np) !== -1)) best = pr;
+        });
+        return best;
+      } catch (_) { return null; }
+    }
+    function productPrices(pr) {
+      var unit = Number(pr && (pr.unitPriceUSD || pr.priceUSD)) || 0;
+      var qty = Number(pr && pr.customBoxQty) ||
+        Number(pr && pr.piecesBox) || 0;
+      if (!qty) {
+        var m = String((pr && pr.pack) || '')
+          .match(/(?:العلبة|الرزمة|الكيس)\s*:\s*(\d+)/);
+        if (m) qty = parseInt(m[1], 10);
+      }
+      var box = Number(pr && (pr.customBoxPriceUSD ||
+        pr.priceBox || pr.boxPriceUSD)) || 0;
+      if (!box && unit && qty > 1) box = unit * qty;
+      return { unit: unit, qty: qty, box: box };
+    }
+    function fmtUsd(n) {
+      return '$' + (Math.round(n * 1000) / 1000).toString();
+    }
+    function wrapLines(ctx, text, maxW, maxLines) {
+      var words = String(text || '').split(/\s+/), lines = [],
+        line = '';
+      words.forEach(function (w) {
+        var t = line ? line + ' ' + w : w;
+        if (ctx.measureText(t).width > maxW && line) {
+          lines.push(line); line = w;
+        } else line = t;
+      });
+      if (line) lines.push(line);
+      return lines.slice(0, maxLines);
+    }
+
+    /* Premium فخامة style matching approved combo status image:
+       dark-green/orange swoosh, gold title, glowing product,
+       orange price badge, green footer. Product image itself
+       is drawn contain, never cropped/redrawn/altered. */
+    var statusTheme = null;
+    /* Owner 2026-12-16 «نوع الخلفية كتير بتخري»: ONLY the
+       approved combo style — dark green + orange/gold waves.
+       No random colors/patterns, just subtle wave variation. */
+    var STATUS_THEMES = [
+      { dark:'#021f0e', mid:'#064d24', light:'#0e6b34', a:'#ff6a00', b:'#ffc400' },
+      { dark:'#03240f', mid:'#075c2a', light:'#128a43', a:'#ff7a00', b:'#ffd54d' },
+      { dark:'#021a0c', mid:'#05401f', light:'#0b5c2e', a:'#f96302', b:'#ffb300' }
+    ];
+    /* Owner 2026-12-16: background colors same/close to the
+       product's own colors. Extract dominant saturated colors
+       from the product image, darken for contrast. */
+    function shade(hex, f) {
+      var n = parseInt(hex.slice(1), 16);
+      var r = Math.min(255, Math.round((n >> 16) * f));
+      var g = Math.min(255, Math.round(((n >> 8) & 255) * f));
+      var b = Math.min(255, Math.round((n & 255) * f));
+      return '#' + ((1 << 24) + (r << 16) + (g << 8) + b)
+        .toString(16).slice(1);
+    }
+    function productTheme(img) {
+      try {
+        var c = document.createElement('canvas');
+        c.width = 48; c.height = 48;
+        var x = c.getContext('2d');
+        x.drawImage(img, 0, 0, 48, 48);
+        var d = x.getImageData(0, 0, 48, 48).data;
+        var buckets = {};
+        for (var i = 0; i < d.length; i += 4) {
+          var r = d[i], g = d[i+1], b = d[i+2], a = d[i+3];
+          if (a < 200) continue;
+          var mx = Math.max(r,g,b), mn = Math.min(r,g,b);
+          if (mx > 242 && mn > 242) continue; /* white bg */
+          if (mx < 18) continue;
+          var sat = mx ? (mx - mn) / mx : 0;
+          if (sat < 0.22) continue; /* grays */
+          var key = (r >> 5) + '-' + (g >> 5) + '-' + (b >> 5);
+          var bk = buckets[key] || (buckets[key] =
+            { n:0, r:0, g:0, b:0, w:0 });
+          var w = 1 + sat * 2;
+          bk.n++; bk.r += r*w; bk.g += g*w; bk.b += b*w; bk.w += w;
+        }
+        var list = Object.keys(buckets).map(function (k) {
+          var bk = buckets[k];
+          return { n: bk.n,
+            hex: '#' + [bk.r/bk.w, bk.g/bk.w, bk.b/bk.w].map(
+              function (v) {
+                return ('0' + Math.round(v).toString(16)).slice(-2);
+              }).join('') };
+        }).sort(function (a,b) { return b.n - a.n; });
+        if (!list.length) return null;
+        var main = list[0].hex;
+        var accent = list.length > 1 ? list[1].hex : shade(main, 1.5);
+        return { dark: shade(main, 0.16), mid: shade(main, 0.42),
+          light: shade(main, 0.72),
+          a: shade(accent, 1.15), b: shade(accent, 1.7) };
+      } catch (_) { return null; }
+    }
+    function premiumBg(ctx, W, H, img) {
+      /* Combo-style only: dark green + orange/gold swoosh waves,
+         subtle variation in wave position. Product never altered. */
+      var th = (img && productTheme(img)) ||
+        STATUS_THEMES[Math.floor(Math.random()*STATUS_THEMES.length)];
+      statusTheme = th;
+      var pattern = 0;
+      var waveJitter = Math.floor(Math.random()*90) - 45;
+      var g = ctx.createRadialGradient(W/2, H*0.42, 120, W/2, H*0.5, H*0.78);
+      g.addColorStop(0, th.light); g.addColorStop(0.45, th.mid);
+      g.addColorStop(1, th.dark);
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      function accentGrad(x0,y0,x1,y1){
+        var sg = ctx.createLinearGradient(x0,y0,x1,y1);
+        sg.addColorStop(0, th.a); sg.addColorStop(1, th.b); return sg;
+      }
+      { /* swooshes — combo style */
+        [120+waveJitter,40+waveJitter].concat([H-60-waveJitter,H+30-waveJitter]).forEach(function(y,i){
+          var flip = y > H/2 ? -1 : 1;
+          ctx.save(); ctx.globalAlpha = i%2 ? 0.35 : 0.95;
+          ctx.fillStyle = accentGrad(0,y,W,y+420*flip);
+          ctx.beginPath(); ctx.moveTo(-80,y);
+          ctx.bezierCurveTo(W*0.35,y-260*flip,W*0.72,y+240*flip,W+80,y-180*flip);
+          ctx.lineTo(W+80,y-40*flip);
+          ctx.bezierCurveTo(W*0.7,y+330*flip,W*0.32,y-120*flip,-80,y+150*flip);
+          ctx.closePath(); ctx.fill(); ctx.restore();
+        });
+      }
+      /* sparkles, random places */
+      ctx.save(); ctx.fillStyle = th.b;
+      for (var sp=0;sp<26;sp++){
+        ctx.globalAlpha = 0.35 + Math.random()*0.6;
+        ctx.beginPath();
+        ctx.arc(Math.random()*W, Math.random()*H, 3+Math.random()*7, 0, Math.PI*2);
+        ctx.fill();
+      }
+      ctx.restore();
+      /* floor glow */
+      var fg = ctx.createRadialGradient(W/2, 1330, 40, W/2, 1330, 520);
+      fg.addColorStop(0, th.a); fg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.save(); ctx.globalAlpha=0.5; ctx.fillStyle = fg;
+      ctx.beginPath(); ctx.ellipse(W/2, 1330, 520, 130, 0, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+    }
+    function premiumHeader(ctx, W) {
+      ctx.save(); ctx.textAlign='center'; ctx.direction='rtl';
+      var hg = ctx.createLinearGradient(0, 55, 0, 205);
+      hg.addColorStop(0, statusTheme ? statusTheme.mid : '#0a5c2e'); hg.addColorStop(1, statusTheme ? statusTheme.dark : '#043d1c');
+      ctx.shadowColor='rgba(0,0,0,0.55)'; ctx.shadowBlur=24; ctx.shadowOffsetY=10;
+      ctx.fillStyle=hg; roundRect(ctx, W/2-360, 55, 720, 150, 75); ctx.fill();
+      ctx.shadowBlur=0; ctx.shadowOffsetY=0;
+      ctx.lineWidth=5; ctx.strokeStyle=statusTheme ? statusTheme.b : '#ffb300';
+      roundRect(ctx, W/2-360, 55, 720, 150, 75); ctx.stroke();
+      ctx.fillStyle='#ffffff'; ctx.font='900 88px Arial, sans-serif';
+      ctx.fillText('سينرجي للتوزيع', W/2, 162);
+      ctx.restore();
+    }
+    function goldTitle(ctx, W, lines, size, y) {
+      ctx.save(); ctx.textAlign='center'; ctx.direction='rtl';
+      lines.forEach(function(l, i){
+        var ty = y + i*(size+16);
+        ctx.font='900 '+size+'px Arial, sans-serif';
+        ctx.shadowColor='rgba(0,0,0,0.65)'; ctx.shadowBlur=18; ctx.shadowOffsetY=8;
+        ctx.lineWidth=Math.max(6, size/9); ctx.strokeStyle='#3d1e00';
+        ctx.strokeText(l, W/2, ty);
+        var tg = ctx.createLinearGradient(0, ty-size, 0, ty+10);
+        tg.addColorStop(0,'#fff3b0'); tg.addColorStop(0.45,'#ffd54d');
+        tg.addColorStop(1,'#ff8f00');
+        ctx.fillStyle=tg; ctx.fillText(l, W/2, ty);
+      });
+      ctx.restore();
+      return y + lines.length*(size+16);
+    }
+    /* Owner 2026-12-16 «الخلفية البيضا كتير سيئة»: flood-fill
+       remove near-white background connected to image borders,
+       feathered alpha, so product floats on premium background
+       with no white rectangle. Interior whites untouched. */
+    function cutoutWhite(img, dw, dh) {
+      try {
+        var c = document.createElement('canvas');
+        c.width = Math.max(2, Math.round(dw));
+        c.height = Math.max(2, Math.round(dh));
+        var x2 = c.getContext('2d');
+        x2.drawImage(img, 0, 0, c.width, c.height);
+        var id = x2.getImageData(0, 0, c.width, c.height);
+        var d = id.data, w = c.width, h = c.height;
+        var seen = new Uint8Array(w * h), stack = [];
+        function light(i) {
+          var r=d[i],g=d[i+1],b=d[i+2];
+          var mn=Math.min(r,g,b), mx=Math.max(r,g,b);
+          return mn > 232 && (mx-mn) < 28;
+        }
+        function push(px,py){
+          if(px<0||py<0||px>=w||py>=h) return;
+          var idx=py*w+px;
+          if(seen[idx]) return;
+          if(!light(idx*4)) return;
+          seen[idx]=1; stack.push(idx);
+        }
+        for(var bx=0;bx<w;bx++){push(bx,0);push(bx,h-1);}
+        for(var by=0;by<h;by++){push(0,by);push(w-1,by);}
+        var removed=0;
+        while(stack.length){
+          var idx=stack.pop(); removed++;
+          var px=idx%w, py=(idx-px)/w, i=idx*4;
+          var mn=Math.min(d[i],d[i+1],d[i+2]);
+          d[i+3]=Math.max(0,Math.min(255,(248-mn)*14));
+          push(px+1,py);push(px-1,py);push(px,py+1);push(px,py-1);
+        }
+        if(removed < w*h*0.02 || removed > w*h*0.92) return null;
+        x2.putImageData(id,0,0);
+        return c;
+      } catch(_) { return null; }
+    }
+    function drawPremiumProduct(ctx, W, img, top, height) {
+      if (!img) return;
+      var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+      if (!iw || !ih) return;
+      /* transparent corners -> float product; opaque -> gold frame */
+      var transparent = false;
+      try {
+        var t = document.createElement('canvas'); t.width=8; t.height=8;
+        var tc = t.getContext('2d'); tc.drawImage(img,0,0,8,8);
+        var d = tc.getImageData(0,0,8,8).data;
+        transparent = d[3] < 40 && d[28] < 40 && d[224] < 40 && d[252] < 40;
+      } catch (_) {}
+      var maxW = W-170, maxH = height;
+      var scale = Math.min(maxW/iw, maxH/ih);
+      var dw = iw*scale, dh = ih*scale, x=(W-dw)/2, y=top+(height-dh)/2;
+      /* glow behind */
+      var gg = ctx.createRadialGradient(W/2, top+height/2, 60, W/2, top+height/2, 560);
+      gg.addColorStop(0,'rgba(255,193,7,0.5)'); gg.addColorStop(1,'rgba(255,193,7,0)');
+      ctx.fillStyle=gg; ctx.beginPath();
+      ctx.ellipse(W/2, top+height/2, 560, height/2+40, 0, 0, Math.PI*2); ctx.fill();
+      ctx.save();
+      ctx.shadowColor='rgba(0,0,0,0.7)'; ctx.shadowBlur=45; ctx.shadowOffsetY=26;
+      var cut = transparent ? null : cutoutWhite(img, dw, dh);
+      if (cut) {
+        ctx.drawImage(cut, x, y, dw, dh);
+      } else if (!transparent) {
+        /* fallback only if white-removal unsafe: soft rounded mask */
+        ctx.save(); roundRect(ctx, x, y, dw, dh, 44); ctx.clip();
+        ctx.drawImage(img, x, y, dw, dh); ctx.restore();
+        ctx.shadowBlur=0; ctx.shadowOffsetY=0;
+        ctx.lineWidth=5; ctx.strokeStyle='rgba(255,179,0,0.85)';
+        roundRect(ctx, x, y, dw, dh, 44); ctx.stroke();
+      } else {
+        ctx.drawImage(img, x, y, dw, dh);
+      }
+      ctx.restore();
+    }
+    function priceBadge(ctx, x, y, r, big, small) {
+      ctx.save(); ctx.textAlign='center'; ctx.direction='rtl';
+      ctx.shadowColor='rgba(0,0,0,0.55)'; ctx.shadowBlur=26; ctx.shadowOffsetY=12;
+      var bg = ctx.createRadialGradient(x-r*0.35, y-r*0.4, 20, x, y, r);
+      bg.addColorStop(0,'#ffb300'); bg.addColorStop(0.6,'#ff8a00'); bg.addColorStop(1,'#e65100');
+      ctx.fillStyle=bg; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+      ctx.shadowBlur=0; ctx.shadowOffsetY=0;
+      ctx.lineWidth=6; ctx.strokeStyle='#fff3b0'; ctx.setLineDash([14,10]);
+      ctx.beginPath(); ctx.arc(x,y,r-16,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle='#ffffff'; ctx.font='900 54px Arial, sans-serif';
+      ctx.fillText(small, x, y-r*0.28);
+      ctx.font='900 92px Arial, sans-serif';
+      ctx.shadowColor='rgba(0,0,0,0.45)'; ctx.shadowBlur=10; ctx.shadowOffsetY=5;
+      ctx.fillText(big, x, y+r*0.32);
+      ctx.restore();
+    }
+    function premiumFooter(ctx, W, H) {
+      /* Owner 2026-12-16 «بلا هل جملة»: no footer sentence
+         on status images at all. */
+    }
+    function pricePanel(ctx, W, y, rows) {
+      ctx.save(); ctx.textAlign='center'; ctx.direction='rtl';
+      var h = 78 + rows.length*104;
+      var pg = ctx.createLinearGradient(0, y, 0, y+h);
+      pg.addColorStop(0, statusTheme ? statusTheme.mid : '#075e2c');
+      pg.addColorStop(1, statusTheme ? statusTheme.dark : '#033d1b');
+      ctx.shadowColor='rgba(0,0,0,0.55)'; ctx.shadowBlur=26; ctx.shadowOffsetY=12;
+      ctx.fillStyle=pg; roundRect(ctx, 80, y, W-160, h, 42); ctx.fill();
+      ctx.shadowBlur=0; ctx.shadowOffsetY=0;
+      ctx.lineWidth=5; ctx.strokeStyle=statusTheme ? statusTheme.b : '#ffb300';
+      roundRect(ctx, 80, y, W-160, h, 42); ctx.stroke();
+      rows.forEach(function(row, i){
+        ctx.font='900 '+(row.size||78)+'px Arial, sans-serif';
+        ctx.fillStyle=row.color||'#ffffff';
+        ctx.shadowColor='rgba(0,0,0,0.5)'; ctx.shadowBlur=8; ctx.shadowOffsetY=4;
+        ctx.fillText(row.text, W/2, y+104+i*104);
+      });
+      ctx.restore();
+      return y+h;
+    }
+
+    function drawProductImage(pr, title, productImg) {
+      var W = 1080, H = 1920;
+      var canvas = document.createElement('canvas');
+      canvas.width = W; canvas.height = H;
+      var ctx = canvas.getContext('2d');
+      premiumBg(ctx, W, H, productImg);
+      premiumHeader(ctx, W);
+      var name = title || (pr && pr.name) || '';
+      var size = 92, lines = [];
+      while (size > 46) {
+        ctx.font = '900 ' + size + 'px Arial, sans-serif';
+        lines = wrapLines(ctx, name, W - 150, 3);
+        if (lines.length <= 3 && lines.every(function (l) {
+          return ctx.measureText(l).width <= W - 150;
+        })) break;
+        size -= 8;
+      }
+      var afterTitle = goldTitle(ctx, W, lines, size, 330);
+      var imgTop = Math.max(afterTitle + 26, 470);
+      /* Owner 2026-12-16 «وبلا أسعار» + «شيل الرقم»: no prices
+         and no phone number on status images. */
+      var rows = [];
+      if (pr && pr.pack) {
+        ctx.font = '800 48px Arial, sans-serif';
+        var packLines = wrapLines(ctx, String(pr.pack), W - 240, 1);
+        if (packLines[0]) rows.push({ text: packLines[0], size: 72,
+          color: '#c8e6c9' });
+      }
+      var panelH = 78 + rows.length * 104;
+      var panelY = H - 80 - panelH;
+      drawPremiumProduct(ctx, W, productImg, imgTop,
+        panelY - imgTop - 36);
+      if (rows.length) pricePanel(ctx, W, panelY, rows);
+      premiumFooter(ctx, W, H);
+      return canvas;
+    }
+    function makeProductStatus(pr, title, card, btn) {
+      var old = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳ عم تجهز الصورة...';
+      var src = pr && typeof pr.image === 'string' && pr.image
+        ? pr.image : null;
+      loadProductImage(card, src).then(function (img) {
+        var canvas = drawProductImage(pr, title, img);
+        return new Promise(function (resolve) {
+          canvas.toBlob(function (blob) {
+            if (!blob) { resolve(false); return; }
+            var pr2 = productPrices(pr), r = rate();
+            var pseudo = {
+              id: 'product-' + String((pr && pr.id) || 'item')
+                .replace(/[^a-zA-Z0-9_-]/g, ''),
+              headline: title,
+              offerLine: '', /* بلا أسعار */
+              note: ''
+            };
+            resolve(shareBlob(blob, pseudo, 'png'));
+          }, 'image/png');
+        });
+      }).then(function (ok) {
+        btn.disabled = false; btn.textContent = old;
+        toast(ok ? '📸 صورة الحالة جاهزة' :
+          'ما قدرت جهز الصورة، جرّب مرة تانية');
+      }).catch(function () {
+        btn.disabled = false; btn.textContent = old;
+        toast('ما قدرت جهز الصورة، جرّب مرة تانية');
+      });
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    function drawImage(offer, card, productImg) {
+      var W = 1080, H = 1920;
+      var canvas = document.createElement('canvas');
+      canvas.width = W; canvas.height = H;
+      var ctx = canvas.getContext('2d');
+      premiumBg(ctx, W, H, productImg);
+      premiumHeader(ctx, W);
+      goldTitle(ctx, W, ['🎁 ' + offer.headline], 96, 350);
+      drawPremiumProduct(ctx, W, productImg, 430, 650);
+      var box = boxUsd(card), r = rate();
+      var totalBoxes = offer.buy + offer.free;
+      var pieceNormal = box * r / offer.piecesPerBox;
+      var pieceEffective = box * offer.buy / totalBoxes * r /
+        offer.piecesPerBox;
+      var boxEffective = box * offer.buy / totalBoxes * r;
+      var saving = offer.free * box * r;
+      priceBadge(ctx, W - 215, 620, 175,
+        offer.buy + ' + ' + offer.free, 'علب مجانًا');
+      ctx.save(); ctx.textAlign='center'; ctx.direction='rtl';
+      ctx.font='900 112px Arial, sans-serif'; ctx.fillStyle='#ffffff';
+      ctx.shadowColor='rgba(0,0,0,0.65)'; ctx.shadowBlur=18; ctx.shadowOffsetY=8;
+      ctx.fillText(offer.offerLine, W/2, 1205); ctx.restore();
+      pricePanel(ctx, W, 1260, [
+        { text: offer.note, size: 72, color: '#c8e6c9' }
+      ]);
+      premiumFooter(ctx, W, H);
+      return canvas;
+    }
+
+    function shareCanvas(canvas, offer) {
+      return new Promise(function (resolve) {
+        canvas.toBlob(function (blob) {
+          if (!blob) { resolve(false); return; }
+          var file = null;
+          try {
+            file = new File([blob],
+              'synergy-' + offer.id + '-status.png',
+              { type: 'image/png' });
+          } catch (_) {}
+          if (file && navigator.share && navigator.canShare &&
+              navigator.canShare({ files: [file] })) {
+            navigator.share({
+              files: [file],
+              title: offer.headline + ' — سينرجي للتوزيع',
+              text: offer.headline + ': ' + offer.offerLine +
+                (offer.note ? ' · ' + offer.note : '')
+            }).then(function () { resolve(true); })
+              .catch(function () { resolve(false); });
+            return;
+          }
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = 'synergy-' + offer.id + '-status.png';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+          resolve(true);
+        }, 'image/png');
+      });
+    }
+
+    function shareBlob(blob, offer, ext) {
+      var file = null;
+      try {
+        file = new File([blob],
+          'synergy-' + offer.id + '-status.' + ext,
+          { type: blob.type || 'image/jpeg' });
+      } catch (_) {}
+      if (file && navigator.share && navigator.canShare &&
+          navigator.canShare({ files: [file] })) {
+        return navigator.share({
+          files: [file],
+          title: offer.headline + ' — سينرجي للتوزيع',
+          text: offer.headline + ': ' + offer.offerLine +
+            (offer.note ? ' · ' + offer.note : '')
+        }).then(function () { return true; })
+          .catch(function () { return false; });
+      }
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'synergy-' + offer.id + '-status.' + ext;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+      return Promise.resolve(true);
+    }
+
+    /* Exact approved image: fetch stored bytes, convert format
+       only (webp -> jpg at native size) so WhatsApp accepts it.
+       No redraw of content, no detail changes. */
+    function approvedImageBlob(offer) {
+      return fetch(offer.approvedImageUrl, { cache: 'no-store' })
+        .then(function (r) {
+          if (!r.ok) throw new Error('approved image fetch');
+          return r.text();
+        }).then(function (text) {
+          var b64 = text.split('\n').filter(function (l) {
+            return l && l.charAt(0) !== '#';
+          }).join('').replace(/\s+/g, '');
+          var bin = atob(b64);
+          var bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) {
+            bytes[i] = bin.charCodeAt(i);
+          }
+          var webp = new Blob([bytes], { type: 'image/webp' });
+          return new Promise(function (resolve, reject) {
+            var url = URL.createObjectURL(webp);
+            var im = new Image();
+            im.onload = function () {
+              try {
+                var canvas = document.createElement('canvas');
+                canvas.width = im.naturalWidth;
+                canvas.height = im.naturalHeight;
+                canvas.getContext('2d').drawImage(im, 0, 0);
+                URL.revokeObjectURL(url);
+                canvas.toBlob(function (jpg) {
+                  if (jpg) resolve(jpg); else resolve(webp);
+                }, 'image/jpeg', 0.95);
+              } catch (e) { resolve(webp); }
+            };
+            im.onerror = function () {
+              URL.revokeObjectURL(url);
+              resolve(webp);
+            };
+            im.src = url;
+          });
+        });
+    }
+
+    function makeStatusImage(offer, card, btn) {
+      var old = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳ عم تجهز الصورة...';
+      var job = offer.approvedImageUrl
+        ? approvedImageBlob(offer).then(function (blob) {
+            return shareBlob(blob, offer,
+              blob.type === 'image/webp' ? 'webp' : 'jpg');
+          })
+        : loadProductImage(card).then(function (img) {
+            return shareCanvas(drawImage(offer, card, img), offer);
+          });
+      job.then(function (ok) {
+        btn.disabled = false;
+        btn.textContent = old;
+        toast(ok ? '📸 صورة الحالة جاهزة' :
+          'ما قدرت جهز الصورة، جرّب مرة تانية');
+      }).catch(function () {
+        btn.disabled = false;
+        btn.textContent = old;
+        toast('ما قدرت جهز الصورة، جرّب مرة تانية');
+      });
+    }
+
+    function apply() {
+      try {
+        var isRep = repMode();
+        document.querySelectorAll('.synergy-status-btn')
+          .forEach(function (b) { if (!isRep) b.remove(); });
+        if (!isRep) return;
+        var targets = [];
+        document.querySelectorAll('.product-card .card-title')
+          .forEach(function (t) { targets.push(t); });
+        document.querySelectorAll(
+          '[class*="lightbox"] h1,[class*="lightbox"] h2,' +
+          '[id*="detail" i] h1,[id*="detail" i] h2,' +
+          '[class*="detail"] h1,[class*="detail"] h2')
+          .forEach(function (t) {
+            if (targets.indexOf(t) === -1 &&
+                productForTitle((t.textContent || '').trim())) {
+              targets.push(t);
+            }
+          });
+        targets.forEach(function (t) {
+          var title = (t.textContent || '').trim();
+          if (!title) return;
+          var offer = null;
+          OFFERS.forEach(function (o) {
+            if (!offer && o.match(title)) offer = o;
+          });
+          var card = t.closest('.product-card') ||
+            t.closest('[class*="lightbox"],[id*="detail" i],' +
+              '[class*="detail"],.modal') || t.parentNode;
+          var host = t.parentNode;
+          if (!host) return;
+          /* Bug fix 2026-12-16 «كل عيادتهم كومبو»: cards/lightbox
+             DOM is reused for other products, so a button created
+             for combo stayed with its old closure and gave the
+             combo image for every product. Replace stale buttons
+             whose title no longer matches, and re-read the title
+             at click time below. Approved combo image ONLY when
+             current title is combo 44.5. */
+          var existing = host.querySelector(
+            ':scope > .synergy-status-btn');
+          if (existing) {
+            if (existing.dataset.title === title) {
+              existing.style.cssText =
+                'display:inline-flex;align-items:center;' +
+                'justify-content:center;width:auto;max-width:100%;' +
+                'height:36px;min-height:36px;max-height:44px;' +
+                'margin:6px 0 2px;padding:4px 12px;' +
+                'white-space:nowrap;border:1px solid #128c4a;' +
+                'border-radius:999px;background:#e9f9ef;' +
+                'color:#063d1e;cursor:pointer;text-align:center;' +
+                'font-weight:700;font-size:0.82rem;line-height:1';
+              return;
+            }
+            existing.remove();
+          }
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'synergy-status-btn';
+          btn.textContent = '📸 صورة حالة واتساب';
+          btn.style.cssText = 'display:inline-flex;align-items:center;' +
+            'justify-content:center;width:auto;max-width:100%;' +
+            'height:36px;min-height:36px;max-height:44px;' +
+            'margin:6px 0 2px;padding:4px 12px;white-space:nowrap;' +
+            'border:1px solid #128c4a;border-radius:999px;' +
+            'background:#e9f9ef;color:#063d1e;cursor:pointer;' +
+            'text-align:center;font-weight:700;font-size:0.82rem;' +
+            'line-height:1';
+          btn.dataset.title = title;
+          btn.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            /* Re-read CURRENT product at click time — never trust
+               the closure from when the button was created. */
+            var curTitle = (t.textContent || '').trim() || title;
+            var curCard = t.closest('.product-card') ||
+              t.closest('[class*="lightbox"],[id*="detail" i],' +
+                '[class*="detail"],.modal') || card;
+            var curOffer = null;
+            OFFERS.forEach(function (o) {
+              if (!curOffer && o.match(curTitle)) curOffer = o;
+            });
+            if (curOffer && curOffer.approvedImageUrl) {
+              makeStatusImage(curOffer, curCard, btn);
+            } else {
+              makeProductStatus(productForTitle(curTitle), curTitle,
+                curCard, btn);
+            }
+          });
+          var anchor = host.querySelector(
+            ':scope > .synergy-combo-offer');
+          if (anchor && anchor.nextSibling) {
+            host.insertBefore(btn, anchor.nextSibling);
+          } else if (anchor) {
+            host.appendChild(btn);
+          } else {
+            host.insertBefore(btn, t.nextSibling);
+          }
+        });
+      } catch (_) { /* never break the storefront */ }
+    }
+
+    var timer = null;
+    function schedule() {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(apply, 150);
+    }
+    function start() {
+      apply();
+      try {
+        if (window.MutationObserver && document.body) {
+          new MutationObserver(schedule).observe(document.body, {
+            childList: true, subtree: true
+          });
+        }
+      } catch (_) {}
+      window.setInterval(apply, 4000);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else {
+      start();
+    }
+    window.__synergyStatusImageApply = apply;
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === WhatsApp status offer image end === */
+
+/* === Mentos watermelon HD image (owner approved 2026-12-16) ===
+   Enhanced same product photo, no details changed. Hosted as b64
+   in repo (Pages workflow does not copy new assets); fetched once,
+   swapped for product 152_0 old image wherever rendered. */
+(function () {
+  try {
+    var OLD = '1e6e4ef47165d4ad.webp';
+    var url = 'https://raw.githubusercontent.com/' +
+      'essa332211-source/synergy-catalog-site/main/' +
+      'product-images/mentos-watermelon-hd.webp.b64.txt';
+    var blobUrl = null;
+    function swap() {
+      if (window.__synergyModalOpen && window.__synergyModalOpen()) return; /* v57 */
+      if (!blobUrl) return;
+      document.querySelectorAll('img').forEach(function (img) {
+        var src = img.getAttribute('src') || '';
+        if (src.indexOf(OLD) !== -1) img.src = blobUrl;
+      });
+    }
+    fetch(url, { cache: 'no-store' }).then(function (r) {
+      return r.text();
+    }).then(function (b64) {
+      var bin = atob(b64.replace(/\s+/g, ''));
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      blobUrl = URL.createObjectURL(
+        new Blob([bytes], { type: 'image/webp' }));
+      swap();
+      if (window.MutationObserver && document.body) {
+        new MutationObserver(swap).observe(document.body, {
+          childList: true, subtree: true,
+          attributes: true, attributeFilter: ['src']
+        });
+      }
+      window.setInterval(swap, 3000);
+    }).catch(function () {});
+  } catch (_) {}
+})();
+
+/* === Enhanced product images batch1+2+3+4+5 (owner approved 2026-12-16) ===
+   Same product photos, higher resolution, no details changed.
+   Lazy: each HD file fetched only when its old image is on page. */
+(function () {
+  try {
+    var MAP = {
+      '5b6d96b971a08b42.webp': 'hd-1794939902044.webp.b64.txt',
+      '0bfdeefd7adc567e.webp': 'hd-26.webp.b64.txt',
+      'bc2c1d25834890d7.webp': 'hd-1795182691805_0.webp.b64.txt',
+      '2a72a2779c6b69e0.webp': 'hd-1795526230286_0_0_0.webp.b64.txt',
+      'fe6e3463ba8d701e.webp': 'hd-82.webp.b64.txt',
+      '97931097e796b2fb.webp': 'hd-1796661336415.webp.b64.txt',
+      '3dbf019356247528.webp': 'hd-1795183324939_1.webp.b64.txt',
+      'c1a41a80e957e0ea.webp': 'hd-79_0.webp.b64.txt',
+      'b091cf374050ca1e.webp': 'hd-138_0_1.webp.b64.txt',
+      '0d86b525de2e29de.webp': 'hd-1796647101160.webp.b64.txt',
+      '2dfebcc2f8b207f2.webp': 'hd-81_1.webp.b64.txt',
+      'fbcdcc1b6433638f.webp': 'hd-1793059300196.webp.b64.txt',
+      '770463b34ac00a2b.webp': 'hd-1795182274549.webp.b64.txt',
+      '77a51040b5d817b6.webp': 'hd-1796660758786_1.webp.b64.txt',
+      'c08f56c332598578.webp': 'hd-1795182199834.webp.b64.txt',
+      '916d1128f1fa62d5.webp': 'hd-253_1.webp.b64.txt'
+    };
+    var BASE = 'https://raw.githubusercontent.com/' +
+      'essa332211-source/synergy-catalog-site/main/product-images/';
+    var blobs = {}, loading = {};
+    function swap() {
+      if (window.__synergyModalOpen && window.__synergyModalOpen()) return; /* v57 */
+      document.querySelectorAll('img').forEach(function (img) {
+        var src = img.getAttribute('src') || '';
+        Object.keys(MAP).forEach(function (old) {
+          if (src.indexOf(old) === -1) return;
+          if (blobs[old]) { img.src = blobs[old]; return; }
+          if (loading[old]) return;
+          loading[old] = true;
+          fetch(BASE + MAP[old], { cache: 'no-store' })
+            .then(function (r) { return r.text(); })
+            .then(function (b64) {
+              var bin = atob(b64.replace(/\s+/g, ''));
+              var bytes = new Uint8Array(bin.length);
+              for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              blobs[old] = URL.createObjectURL(
+                new Blob([bytes], { type: 'image/webp' }));
+              swap();
+            }).catch(function () { loading[old] = false; });
+        });
+      });
+    }
+    function start() {
+      swap();
+      if (window.MutationObserver && document.body) {
+        new MutationObserver(swap).observe(document.body, {
+          childList: true, subtree: true,
+          attributes: true, attributeFilter: ['src']
+        });
+      }
+      window.setInterval(swap, 3000);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else { start(); }
+  } catch (_) {}
+})();
+
+/* === Card image sharpness v61 (owner approved 2026-12-17) ===
+   1) Card photo: drop mix-blend multiply + translateY transform
+      (edge softening on some Android); shadow/background stay.
+   2) Enhanced batch6: the 18 remaining small/soft visible card
+      photos, same product photo 2x + edge clarity, hosted as
+      b64 in synergy-syria/synergy product-images/. Lazy fetch
+      only when the old image is on page; SW caches b64
+      cache-first so each downloads once. Names/prices/hidden
+      items untouched; Darilo excluded (hidden). */
+(function () {
+  try {
+    if (!document.getElementById('synergyCardSharpStyles')) {
+      var st = document.createElement('style');
+      st.id = 'synergyCardSharpStyles';
+      st.textContent =
+        '.product-card .product-hero-img{mix-blend-mode:normal !important;transform:none !important}';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    var MAP = {
+      '546669c9efc539b2.webp': 'hd-546669c9efc539b2.webp.b64.txt',
+      '061113ef62c85546.webp': 'hd-061113ef62c85546.webp.b64.txt',
+      'a86afde2c990266c.webp': 'hd-a86afde2c990266c.webp.b64.txt',
+      '6a9461cbd0bcdc30.webp': 'hd-6a9461cbd0bcdc30.webp.b64.txt',
+      '94cf7ea1fb624bc7.webp': 'hd-94cf7ea1fb624bc7.webp.b64.txt',
+      '0d538ed2adb720ae.webp': 'hd-0d538ed2adb720ae.webp.b64.txt',
+      'e5b82d62cb58f302.webp': 'hd-e5b82d62cb58f302.webp.b64.txt',
+      'f86f3ff84ee81daf.webp': 'hd-f86f3ff84ee81daf.webp.b64.txt',
+      'd32bfa504cf5586c.webp': 'hd-d32bfa504cf5586c.webp.b64.txt',
+      '995362a9929c2f17.webp': 'hd-995362a9929c2f17.webp.b64.txt',
+      'ebd6e586a594c388.webp': 'hd-ebd6e586a594c388.webp.b64.txt',
+      '6935c15d343ecdc6.webp': 'hd-6935c15d343ecdc6.webp.b64.txt',
+      '49de5cc20af4b560.webp': 'hd-49de5cc20af4b560.webp.b64.txt',
+      'e5954f280d6bda95.webp': 'hd-e5954f280d6bda95.webp.b64.txt',
+      '1713bf3ba6785041.webp': 'hd-1713bf3ba6785041.webp.b64.txt',
+      'e76c4d1e9031a80b.webp': 'hd-e76c4d1e9031a80b.webp.b64.txt',
+      '7c30e47050f998c5.webp': 'hd-7c30e47050f998c5.webp.b64.txt',
+      '5d72c6f50adf89db.webp': 'hd-5d72c6f50adf89db.webp.b64.txt'
+    };
+    var BASE = 'https://raw.githubusercontent.com/' +
+      'synergy-syria/synergy/main/product-images/';
+    var blobs = {}, loading = {};
+    function swap() {
+      if (window.__synergyModalOpen && window.__synergyModalOpen()) return;
+      document.querySelectorAll('img').forEach(function (img) {
+        var src = img.getAttribute('src') || '';
+        Object.keys(MAP).forEach(function (old) {
+          if (src.indexOf(old) === -1) return;
+          if (blobs[old]) { img.src = blobs[old]; return; }
+          if (loading[old]) return;
+          loading[old] = true;
+          fetch(BASE + MAP[old])
+            .then(function (r) { return r.text(); })
+            .then(function (b64) {
+              var bin = atob(b64.replace(/\s+/g, ''));
+              var bytes = new Uint8Array(bin.length);
+              for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              blobs[old] = URL.createObjectURL(
+                new Blob([bytes], { type: 'image/webp' }));
+              swap();
+            }).catch(function () { loading[old] = false; });
+        });
+      });
+    }
+    function start() {
+      swap();
+      if (window.MutationObserver && document.body) {
+        new MutationObserver(swap).observe(document.body, {
+          childList: true, subtree: true,
+          attributes: true, attributeFilter: ['src']
+        });
+      }
+      window.setInterval(swap, 3000);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else { start(); }
+  } catch (_) {}
+})();
+/* === card image sharpness v61 end === */
+/* === Castania tin images v62, visibility fix v63, red mixed-kernels photo v64 (owner chose red) (owner approved 2026-12-18) ===
+   The only 3 visible cards with no photo at all (Castania
+   170g tins) get the exact product photo the owner previewed
+   and approved, hosted as b64 in synergy-syria/synergy
+   product-images/ like the v61 batch; SW caches b64
+   cache-first so each downloads once. Matched by product id
+   in the placeholder (name as fallback), placeholder replaced
+   by a normal card hero image; lightbox filled by title.
+   Names/prices/hidden items untouched; no auto-reload. */
+(function () {
+  try {
+    var ITEMS = {
+      '1797135223045': { file: 'castania-pistachios-tin-170g.webp.b64.txt',
+        name: 'كاستانيا / علبة تنك فستق حلبي 170 غ' },
+      '1797135223046': { file: 'castania-mixed-kernels-tin-170g-red.webp.b64.txt',
+        name: 'كاستانيا / علبة تنك قلوبات مشكلة 170 غ' },
+      '1797135223047': { file: 'castania-cashews-tin-170g.webp.b64.txt',
+        name: 'كاستانيا / علبة تنك كاجو 170 غ' }
+    };
+    var BASE = 'https://raw.githubusercontent.com/' +
+      'synergy-syria/synergy/main/product-images/';
+    var blobs = {}, loading = {};
+    function load(id, done) {
+      if (blobs[id]) { done(blobs[id]); return; }
+      if (loading[id]) return;
+      loading[id] = true;
+      fetch(BASE + ITEMS[id].file)
+        .then(function (r) { return r.text(); })
+        .then(function (b64) {
+          var bin = atob(b64.replace(/\s+/g, ''));
+          var bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          blobs[id] = URL.createObjectURL(
+            new Blob([bytes], { type: 'image/webp' }));
+          done(blobs[id]);
+          apply();
+        }).catch(function () { loading[id] = false; });
+    }
+    function idForPlaceholder(ph) {
+      var oc = ph.getAttribute('onclick') || '';
+      var m = oc.match(/triggerQuickImageUpload\('([^']+)'\)/);
+      if (m && ITEMS[m[1]]) return m[1];
+      var card = ph.closest ? ph.closest('.product-card') : null;
+      var title = card ? card.querySelector('.card-title') : null;
+      var name = title ? title.textContent.trim() : '';
+      var found = null;
+      Object.keys(ITEMS).forEach(function (id) {
+        if (ITEMS[id].name === name) found = id;
+      });
+      return found;
+    }
+    function apply() {
+      if (window.__synergyModalOpen && window.__synergyModalOpen()) return;
+      document.querySelectorAll('.thumb-placeholder').forEach(function (ph) {
+        var id = idForPlaceholder(ph);
+        if (!id) return;
+        load(id, function (blobUrl) {
+          if (!ph.parentNode) return;
+          var img = document.createElement('img');
+          img.id = 'hero-img-' + id;
+          img.alt = ITEMS[id].name;
+          img.className = 'product-hero-img';
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          /* v63 fix: hero imgs start opacity:0 until
+             .synergy-ux-img-loaded; the grid observer watches
+             direct children only, so this deep-inserted img is
+             never scanned and stayed invisible. Mark it loaded
+             ourselves on load/error (or if already complete). */
+          var markLoaded = function () {
+            img.classList.add('synergy-ux-img-loaded');
+          };
+          img.addEventListener('load', markLoaded, { once: true });
+          img.addEventListener('error', markLoaded, { once: true });
+          img.src = blobUrl;
+          ph.parentNode.replaceChild(img, ph);
+          if (img.complete && img.naturalWidth > 0) markLoaded();
+        });
+      });
+      var lbTitle = document.getElementById('lightboxProductTitle');
+      var lbImg = document.getElementById('lightboxImg');
+      var lbPh = document.getElementById('lightboxNoImgPlaceholder');
+      if (lbTitle && lbImg && lbPh &&
+          lbPh.style.display !== 'none') {
+        Object.keys(ITEMS).forEach(function (id) {
+          if (ITEMS[id].name !== lbTitle.textContent.trim()) return;
+          load(id, function (blobUrl) {
+            lbImg.src = blobUrl;
+            lbImg.style.display = 'block';
+            lbPh.style.display = 'none';
+          });
+        });
+      }
+    }
+    function start() {
+      apply();
+      if (window.MutationObserver && document.body) {
+        new MutationObserver(apply).observe(document.body, {
+          childList: true, subtree: true
+        });
+      }
+      window.setInterval(apply, 3000);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else { start(); }
+  } catch (_) {}
+})();
+/* === Castania tin images v62 end === */
+
+
+/* === cart drawer tidy (2026-12-17, owner approved preview) ===
+   Presentation only: «سلة الطلب» header (items/pieces counts
+   line cancelled per owner 2026-12-17), small close
+   button, full-width name field, clear total bar, one green
+   primary «إرسال الطلب واتساب» big green sticky button with
+   WhatsApp icon (same HD invoice action, owner 2026-12-17),
+   quiet «متابعة التسوق»/«تصفير السلة», and the «إرسال نص» and
+   «معاينة الفاتورة» buttons removed per owner (2026-12-17).
+   Area selection is cancelled entirely (no picker in any
+   mode); «حفظ بالسجل» stays rep-only (hidden
+   in customer mode), small and inside the frame. Names/prices/
+   hidden items untouched. Reversible: delete this block. */
+(function () {
+  'use strict';
+  try {
+    if (window.__synergyCartTidy) return;
+    window.__synergyCartTidy = true;
+
+    function injectStyles() {
+      if (document.getElementById('synergyCartTidyStyles')) return;
+      var st = document.createElement('style');
+      st.id = 'synergyCartTidyStyles';
+      st.textContent = [
+        '#quickCartDrawer .synergy-cart-title{font-size:1.3rem !important;font-weight:900 !important;line-height:1.3 !important;white-space:nowrap}',
+        '#quickCartDrawer .synergy-cart-counts{display:none !important}',
+        '#quickCartDrawer .synergy-cart-close{width:38px !important;height:38px !important;min-width:38px !important;padding:0 !important;border-radius:12px !important;background:rgba(148,163,184,0.14) !important;border:1px solid rgba(148,163,184,0.25) !important;box-shadow:none !important;font-size:1rem !important}',
+        '#quickCartDrawer [class*="drawer-item"]{border-bottom:1px solid rgba(148,163,184,0.16) !important;box-shadow:none !important}',
+        '#quickCartDrawer .order-name-box{border:1px solid rgba(148,163,184,0.25) !important;background:rgba(148,163,184,0.06) !important;border-radius:16px !important;padding:14px !important;box-shadow:none !important}',
+        '#quickCartDrawer .synergy-cart-name-row{display:flex !important;flex-wrap:wrap !important;gap:8px !important}',
+        '#quickCartDrawer #currentOrderNameInput{flex:1 1 100% !important;width:100% !important;min-height:48px !important;border-radius:12px !important;box-sizing:border-box !important}',
+        '#quickCartDrawer #synergyOrderArea{width:100% !important;min-height:48px !important;border-radius:12px !important;box-sizing:border-box !important}',
+        '#quickCartDrawer .synergy-cart-save{width:100% !important;min-height:40px !important;padding:8px 12px !important;border-radius:12px !important;background:rgba(148,163,184,0.14) !important;border:1px solid rgba(148,163,184,0.30) !important;box-shadow:none !important;font-size:0.85rem !important;font-weight:800 !important}',
+        'body.customer-mode #quickCartDrawer .synergy-cart-save{display:none !important}',
+        '#quickCartDrawer .synergy-order-area-wrap{display:none !important}',
+        '#quickCartDrawer .synergy-cart-total{border:1px solid rgba(22,185,129,0.45) !important;background:rgba(22,185,129,0.10) !important;border-radius:16px !important;padding:14px !important;box-shadow:none !important}',
+        '#quickCartDrawer .synergy-cart-primary{display:flex !important;align-items:center !important;justify-content:center !important;gap:10px !important;width:100% !important;min-height:56px !important;padding:14px 18px !important;border-radius:16px !important;background:#16b981 !important;background-image:none !important;color:#04150e !important;border:none !important;box-shadow:0 8px 24px rgba(22,185,129,0.40) !important;font-size:1.15rem !important;font-weight:900 !important;position:sticky !important;bottom:12px !important;z-index:6 !important;cursor:pointer !important}',
+        '#quickCartDrawer .synergy-cart-primary svg{width:26px !important;height:26px !important;flex:0 0 auto !important}',
+        '#quickCartDrawer .synergy-cart-primary-wrap{position:sticky !important;bottom:0 !important;z-index:6 !important;padding-bottom:12px !important}',
+        '#quickCartDrawer .synergy-cart-secondary{display:block !important;width:100% !important;min-height:50px !important;border-radius:14px !important;background:rgba(148,163,184,0.14) !important;background-image:none !important;border:1px solid rgba(148,163,184,0.30) !important;box-shadow:none !important;font-weight:800 !important}',
+        '#quickCartDrawer .synergy-cart-quiet{background:transparent !important;background-image:none !important;border:none !important;box-shadow:none !important;font-weight:800 !important;min-height:44px !important;padding:10px 6px !important}',
+        '#quickCartDrawer .synergy-cart-clear{color:#ff8a8a !important}',
+        '#quickCartDrawer .synergy-cart-removed{display:none !important}',
+        /* Owner 2026-12-17: cart + invoice USD only; catalog
+           cards stay SYP. Scoped to drawer, cart bar and
+           invoice DOM only — never catalog cards. */
+        '#quickCartDrawer .cart-syp-total,#quickCartDrawer .price-syp-val,#quickCartDrawer .box-syp-val{display:none !important}',
+        '#mainCartFloatingBar .cart-syp-total{display:none !important}',
+        '.inv-table .price-syp-val,.inv-table .box-syp-val,.inv-totals-box .price-syp-val,.inv-totals-box .box-syp-val{display:none !important}'
+      ].join('\n');
+      (document.head || document.documentElement).appendChild(st);
+    }
+
+    function cleanText(el) {
+      return String(el && el.textContent || '')
+        .replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu, '')
+        .replace(/\s+/g, ' ').trim();
+    }
+    function smallestWith(drawer, needle, extra) {
+      var best = null;
+      drawer.querySelectorAll('h1,h2,h3,h4,div,span,p,label').forEach(function (el) {
+        var t = cleanText(el);
+        if (t.indexOf(needle) === -1) return;
+        if (extra && t.indexOf(extra) === -1) return;
+        if (!best || t.length < cleanText(best).length) best = el;
+      });
+      return best;
+    }
+    function setText(el, text) {
+      if (el && String(el.textContent || '').trim() !== text) {
+        el.textContent = text;
+      }
+    }
+    /* USD-only cart/invoice (owner 2026-12-17): remove SYP
+       amounts from text nodes inside the given root only.
+       Catalog cards are never passed here, so their SYP
+       prices stay untouched. */
+    var SYP_AMOUNT = /\s*\(\s*[\d,٬]+\s*(?:ل\.س|ليرة(?:\s*سورية)?)\s*\)|\s*[|·/]\s*[\d,٬]+\s*(?:ل\.س|ليرة(?:\s*سورية)?)|[\d,٬]+\s*(?:ل\.س|ليرة(?:\s*سورية)?)/g;
+    function stripSypText(root, isInvoice) {
+      if (!root || !document.createTreeWalker) return;
+      var walker = document.createTreeWalker(root, 4 /* text */);
+      var nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      nodes.forEach(function (n) {
+        if (n.nodeValue && /ل\.س|ليرة/.test(n.nodeValue)) {
+          var cleaned = n.nodeValue.replace(SYP_AMOUNT, '')
+            .replace(/\s{2,}/g, ' ');
+          if (cleaned !== n.nodeValue) n.nodeValue = cleaned;
+        }
+      });
+      /* Leaf elements left holding only a SYP label/amount:
+         remove the node so no SYP text reaches the HD image. */
+      root.querySelectorAll('div,span,td,b,small').forEach(function (el) {
+        var t = el.textContent || '';
+        if (!el.children.length &&
+            (/^\s*(?:المجموع\s*)?(?:ل\.س|ليرة(?:\s*سورية)?)\s*$/.test(t) ||
+             /* invoice only: SYP total line left as bare label
+                (the cart total label must stay) */
+             (isInvoice && /^\s*المجموع\s*:?\s*$/.test(t)))) {
+          el.remove();
+        }
+      });
+    }
+    function stripInvoiceSyp() {
+      document.querySelectorAll(
+        '.inv-table,.inv-totals-box,.history-invoice-img-wrap'
+      ).forEach(function (el) { stripSypText(el, true); });
+    }
+    var COUNTS_RE =
+      /^[\d,٬]+\s*(?:أصناف|صنف)\s*[|·]\s*[\d,٬]+\s*قطعة$/;
+    function removeCounts(root) {
+      if (!root) return;
+      var found = [];
+      root.querySelectorAll('div,span,p,small,label').forEach(
+        function (el) {
+          if (el.classList.contains('synergy-cart-counts') ||
+              COUNTS_RE.test(cleanText(el))) found.push(el);
+        });
+      /* Keep only the smallest matches so a wrapper holding
+         other cart content is never cleared. */
+      found.filter(function (el) {
+        return !found.some(function (other) {
+          return other !== el && el.contains(other);
+        });
+      }).forEach(function (el) {
+        el.classList.add('synergy-cart-counts',
+          'synergy-cart-removed');
+        el.setAttribute('aria-hidden', 'true');
+        if (el.textContent) el.textContent = '';
+      });
+    }
+
+    var applying = false;
+    function tidy() {
+      if (applying) return;
+      var drawer = document.getElementById('quickCartDrawer');
+      if (!drawer) return;
+      applying = true;
+      try {
+        injectStyles();
+        drawer.classList.add('synergy-cart-tidy');
+
+        var title = smallestWith(drawer, 'القطع والكميات') ||
+          drawer.querySelector('.synergy-cart-title');
+        if (title) {
+          title.classList.add('synergy-cart-title');
+          setText(title, 'سلة الطلب');
+        }
+        /* Owner 2026-12-17: items/pieces counter cancelled.
+           Remove the counts line under the title (and the same
+           counter if the floating bar ever shows it). Item
+           quantities and their +/− buttons are untouched: only
+           an element whose whole text is the counter pattern
+           («N أصناف | N قطعة») is cleared. Re-applied on every
+           re-render via the drawer observer. */
+        removeCounts(drawer);
+        removeCounts(document.getElementById('mainCartFloatingBar'));
+
+        var nameLabel = smallestWith(drawer, 'اسم الطلب') ||
+          smallestWith(drawer, 'اسم الزبون أو المحل');
+        if (nameLabel) setText(nameLabel, 'اسم الزبون أو المحل');
+
+        var nameInp = document.getElementById('currentOrderNameInput');
+        if (nameInp) {
+          if (nameInp.placeholder !== 'اكتب الاسم…') {
+            nameInp.placeholder = 'اكتب الاسم…';
+          }
+          if (nameInp.parentElement) {
+            nameInp.parentElement.classList.add('synergy-cart-name-row');
+          }
+        }
+
+        var total = smallestWith(drawer, 'مجموع الكمية المختارة') ||
+          drawer.querySelector('.synergy-cart-total');
+        if (total) {
+          var box = total;
+          for (var i = 0; i < 3 && box.parentElement &&
+               cleanText(box).indexOf('$') === -1; i++) {
+            box = box.parentElement;
+          }
+          box.classList.add('synergy-cart-total');
+          if (cleanText(total).indexOf('مجموع الكمية المختارة') !== -1) {
+            total.childNodes.forEach(function (n) {
+              if (n.nodeType === 3 &&
+                  n.textContent.indexOf('مجموع الكمية المختارة') !== -1) {
+                n.textContent = n.textContent
+                  .replace('مجموع الكمية المختارة', 'المجموع');
+              }
+            });
+            if (cleanText(total).indexOf('مجموع الكمية المختارة') !== -1) {
+              setText(total, cleanText(total)
+                .replace('مجموع الكمية المختارة', 'المجموع'));
+            }
+          }
+        }
+
+        drawer.querySelectorAll('button,a,[role="button"]')
+          .forEach(function (btn) {
+            var t = cleanText(btn);
+            if (!t) return;
+            if (t.indexOf('إرسال نص') !== -1 ||
+                t.indexOf('معاينة الفاتورة') !== -1) {
+              /* Owner: both cancelled (2026-12-17). Hide + disable
+                 + clear so they are gone for customers and never
+                 fire; the node stays so page code referencing it
+                 cannot break. Re-applied on every re-render. */
+              btn.classList.add('synergy-cart-removed');
+              btn.setAttribute('aria-hidden', 'true');
+              try { btn.disabled = true; } catch (_) {}
+              btn.textContent = '';
+            } else if (t.indexOf('إرسال الفاتورة') !== -1 ||
+                t.indexOf('إرسال الطلب') !== -1 ||
+                btn.classList.contains('synergy-cart-primary')) {
+              /* Owner 2026-12-17: send button was not clear.
+                 Same HD-invoice WhatsApp action, only clearer:
+                 big green sticky full-width button, bold label
+                 «إرسال الطلب واتساب» + WhatsApp icon. */
+              btn.classList.add('synergy-cart-primary');
+              btn.setAttribute('aria-label', 'إرسال الطلب واتساب');
+              if (t.indexOf('إرسال الطلب') === -1 ||
+                  !btn.querySelector('svg')) {
+                btn.innerHTML =
+                  '<svg viewBox="0 0 24 24" aria-hidden="true" ' +
+                  'focusable="false"><path fill="currentColor" d="' +
+                  'M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 ' +
+                  '1.32 4.95L2 22l5.25-1.38a9.9 9.9 0 0 0 4.79 1.22h.01' +
+                  'c5.46 0 9.9-4.45 9.9-9.91 0-2.65-1.03-5.14-2.9-7.01' +
+                  'A9.83 9.83 0 0 0 12.04 2zm0 18.13a8.2 8.2 0 0 1-4.19-' +
+                  '1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.2 8.2 0 0 1-' +
+                  '1.26-4.38c0-4.54 3.7-8.24 8.25-8.24 2.2 0 4.27.86 ' +
+                  '5.82 2.42a8.18 8.18 0 0 1 2.41 5.83c0 4.54-3.7 8.23-' +
+                  '8.24 8.23zm4.52-6.16c-.25-.13-1.47-.72-1.69-.81-.23-' +
+                  '.08-.39-.12-.56.13-.16.24-.64.8-.78.97-.14.16-.29.' +
+                  '18-.54.06-.25-.13-1.05-.39-1.99-1.23-.74-.66-1.23-' +
+                  '1.47-1.38-1.72-.14-.25-.01-.38.11-.51.11-.11.25-.29' +
+                  '.37-.43.12-.15.16-.25.25-.41.08-.17.04-.31-.02-.43' +
+                  '-.06-.13-.56-1.35-.77-1.84-.2-.48-.41-.42-.56-.43' +
+                  'h-.48c-.17 0-.43.06-.66.31-.22.25-.86.85-.86 2.07' +
+                  's.88 2.4 1.01 2.56c.12.17 1.74 2.66 4.22 3.73.59.' +
+                  '26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 ' +
+                  '1.47-.6 1.68-1.18.21-.58.21-1.07.14-1.18-.06-.1-' +
+                  '.22-.16-.47-.28z"/></svg>' +
+                  '<span>إرسال الطلب واتساب</span>';
+              }
+              if (btn.parentElement) {
+                btn.parentElement.style.gridColumn = '1 / -1';
+                btn.parentElement.classList.add(
+                  'synergy-cart-primary-wrap');
+              }
+            } else if (t.indexOf('حفظ بالسجل') !== -1) {
+              btn.classList.add('synergy-cart-save');
+              setText(btn, 'حفظ بالسجل');
+              if (btn.parentElement) {
+                btn.parentElement.classList.add('synergy-cart-name-row');
+              }
+            } else if (t === 'متابعة' || t.indexOf('متابعة التسوق') !== -1) {
+              btn.classList.add('synergy-cart-quiet');
+              setText(btn, 'متابعة التسوق');
+            } else if (t.indexOf('تصفير') !== -1) {
+              btn.classList.add('synergy-cart-quiet', 'synergy-cart-clear');
+              setText(btn, 'تصفير السلة');
+            } else if (t.indexOf('إغلاق') !== -1) {
+              btn.classList.add('synergy-cart-close');
+              btn.setAttribute('aria-label', 'إغلاق');
+              setText(btn, '✕');
+            }
+          });
+
+        /* USD only in the cart: strip SYP amounts from item
+           rows and the total bar (drawer + floating cart bar). */
+        stripSypText(drawer);
+        stripSypText(document.getElementById('mainCartFloatingBar'));
+        stripInvoiceSyp();
+      } catch (_) { /* presentation only — never break ordering */ }
+      finally { applying = false; }
+    }
+
+    var scheduled = false;
+    function schedule() {
+      if (scheduled) return;
+      scheduled = true;
+      var run = function () { scheduled = false; tidy(); };
+      if ('requestAnimationFrame' in window) {
+        requestAnimationFrame(run);
+      } else { setTimeout(run, 16); }
+    }
+
+    /* Strip SYP from the invoice DOM synchronously before the
+       HD canvas render captures it (the invoice image shares
+       this DOM), whenever the renderer appears. */
+    function wrapInvoiceRender() {
+      if (typeof window.renderInvoiceToCanvasAsync !== 'function' ||
+          window.renderInvoiceToCanvasAsync.__synergyUsdOnly) return;
+      var orig = window.renderInvoiceToCanvasAsync;
+      var wrapped = function () {
+        try { stripInvoiceSyp(); } catch (_) {}
+        return orig.apply(this, arguments);
+      };
+      wrapped.__synergyUsdOnly = true;
+      window.renderInvoiceToCanvasAsync = wrapped;
+    }
+    function start() {
+      tidy();
+      wrapInvoiceRender();
+      var drawer = document.getElementById('quickCartDrawer');
+      if (drawer && 'MutationObserver' in window) {
+        new MutationObserver(schedule).observe(drawer, {
+          childList: true, characterData: true, subtree: true
+        });
+        if (document.body) {
+          var __stripT = null;
+          new MutationObserver(function () {
+            wrapInvoiceRender();
+            if (__stripT) return; /* v57 debounce */
+            __stripT = setTimeout(function () {
+              __stripT = null;
+              if (window.__synergyModalBusy &&
+                  window.__synergyModalBusy()) return;
+              stripInvoiceSyp();
+            }, 400);
+          }).observe(document.body, {
+            childList: true, subtree: true
+          });
+        }
+        return true;
+      }
+      return false;
+    }
+    if (!start()) {
+      var tries = 0;
+      var timer = setInterval(function () {
+        if (start() || ++tries > 60) clearInterval(timer);
+      }, 500);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', schedule);
+    }
+    window.__synergyCartTidyRun = tidy;
+    window.__synergyUsdOnly = {
+      stripSypText: stripSypText,
+      stripInvoiceSyp: stripInvoiceSyp
+    };
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === cart drawer tidy end === */
+
+/* === order-log mobile simplify v51 (owner approved 2026-12-17) ===
+   «كتير معجوقة على الجوال... زرار كتير على الفاضي» + «تصرف».
+   Preview approved: summary 2 lines (renderSummary above),
+   tabs الحالي/تم الطلب + search visible, one big ✅ تم الطلب
+   on unfinished orders, finished orders no visible buttons,
+   per-order actions behind tap (inside declutter above),
+   rare tools behind one ⋯, sync line small «متزامن HH:MM».
+   Rep mode ONLY (isCustomerMode===false): customer DOM/CSS
+   untouched. Functions untouched, no auto-reload. */
+(function () {
+  try {
+    function repMode() {
+      try {
+        return typeof isCustomerMode !== 'undefined' &&
+          isCustomerMode === false;
+      } catch (_) { return false; }
+    }
+    function injectStyle() {
+      if (document.getElementById('synergyLogV51Style')) return;
+      var st = document.createElement('style');
+      st.id = 'synergyLogV51Style';
+      st.textContent = [
+        /* rare tools hidden until ⋯ opened */
+        '#orderHistoryModal:not(.synergy-tools-open) #orderHistoryPeriodFilterBar,' +
+        '#orderHistoryModal:not(.synergy-tools-open) #orderHistoryCompanySummaryBox,' +
+        '#orderHistoryModal:not(.synergy-tools-open) #orderHistoryListSummaryBanner,' +
+        '#orderHistoryModal:not(.synergy-tools-open) #btnExportHistoryCSV,' +
+        '#orderHistoryModal:not(.synergy-tools-open) #btnCopyHistoryListSummary,' +
+        '#orderHistoryModal:not(.synergy-tools-open) #btnClearHistoryList,' +
+        '#orderHistoryModal:not(.synergy-tools-open) #btnToggleTodaySummary,' +
+        '#orderHistoryModal:not(.synergy-tools-open) button[onclick*="saveCurrentOrderFromHistoryModal"]' +
+        '{display:none !important}',
+        '#orderHistoryModal #orderHistorySubtitle{display:none !important}',
+        '.synergy-log-tools-btn{min-height:40px !important;min-width:44px;border:0;border-radius:12px;background:rgba(148,163,184,.18);color:inherit;font:inherit;font-weight:900;cursor:pointer;padding:6px 12px}',
+        /* tabs as two clear chips */
+        '#orderHistoryModal .history-tabs-switcher{display:flex !important;gap:6px !important;margin:8px 0 !important}',
+        '#orderHistoryModal .history-tab-btn{flex:1 !important;min-height:46px !important;border-radius:999px !important;font-weight:900 !important}',
+        /* search roomy */
+        '#orderHistoryModal #orderHistorySearchInput{width:100% !important;min-height:48px !important;border-radius:12px !important;font-size:1rem !important;margin:4px 0 8px !important;box-sizing:border-box}',
+        /* one big done button, unfinished orders only */
+        '#orderHistoryListContainer .synergy-done-big{display:flex !important;width:100% !important;min-height:52px !important;align-items:center;justify-content:center;background:#059669 !important;color:#fff !important;border:0 !important;border-radius:14px !important;font-size:1.05rem !important;font-weight:900 !important;margin-top:10px !important}',
+        '#orderHistoryModal .synergy-log-hint{text-align:center !important;font-size:.75rem !important;opacity:.75}',
+        '#orderHistoryModal #synergyHistSyncStatus{text-align:center !important;font-size:.72rem !important;opacity:.7;padding:4px !important}',
+        '#orderHistoryModal.active{display:flex !important;visibility:visible !important;opacity:1 !important}',
+        '@media (max-width:640px){#orderHistoryModal .modal-box{max-width:96vw !important;max-height:94vh !important}' +
+        '#orderHistoryModalIcon{display:none !important}}',
+        /* v52/v53 owner approved: phone exactly 2/row, big image so customer sees it; tablet 3/4 untouched.
+           v53: shell 132px rule body.customer-mode .catalog-grid:not.. .card-hero (0,5,1) and
+           card-size-custom rules (0,5,1)/(0,6,1) beat v52 selectors, so cards never grew on device.
+           Selectors below outrank every shell combo (customer/rep x custom-size on/off). */
+        '@media (max-width:640px){html body .catalog-grid:not(.xl-feed-view):not(.list-view){grid-template-columns:repeat(2,minmax(0,1fr)) !important;gap:10px !important;padding:10px !important}' +
+        'html body .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-hero-image-stage,' +
+        'html body.card-size-custom .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-hero-image-stage,' +
+        'html body.card-size-custom.customer-mode .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-hero-image-stage' +
+        '{height:185px !important;min-height:185px !important;max-height:185px !important;padding:0 !important}' +
+        'html body .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-hero-image-stage .product-hero-img{height:100% !important;width:100% !important;object-fit:contain !important}' +
+        'html body .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-title,' +
+        'html body.card-size-custom .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-title' +
+        '{font-size:.95rem !important;line-height:1.35 !important}}',
+        /* v55 owner «قلنالك 2 وكبار»: photo device is tablet-width and still
+           showed 3/row because v52-v54 guard was phone-only (<=640) while the
+           older tablet guard forces 3 cols 641-899 / 4 cols 900-1400.
+           Now exactly 2/row + big image on phone AND tablet (<=1200);
+           desktop >1200 untouched. Inline guard below is primary. */
+        '@media (min-width:641px) and (max-width:1200px){html body .catalog-grid:not(.xl-feed-view):not(.list-view){grid-template-columns:repeat(2,minmax(0,1fr)) !important;gap:14px !important;padding:14px !important}' +
+        'html body .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-hero-image-stage,' +
+        'html body.card-size-custom .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-hero-image-stage,' +
+        'html body.card-size-custom.customer-mode .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-hero-image-stage' +
+        '{height:250px !important;min-height:250px !important;max-height:250px !important;padding:0 !important}' +
+        'html body .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-hero-image-stage .product-hero-img{height:100% !important;width:100% !important;object-fit:contain !important}' +
+        'html body .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-title,' +
+        'html body.card-size-custom .catalog-grid:not(.xl-feed-view):not(.list-view) .product-card .card-title' +
+        '{font-size:1.05rem !important;line-height:1.35 !important}}'
+      ].join('\n');
+      (document.head || document.documentElement).appendChild(st);
+    }
+    function shortenSync(modal) {
+      var el = modal.querySelector('#synergyHistSyncStatus');
+      if (!el) return;
+      var t = (el.textContent || '').trim();
+      /* warnings/pending stay full — never hide a sync problem */
+      if (/⚠️|📴|⏳|بانتظار|ما بينزامن/.test(t)) return;
+      var m = t.match(/متزامن\s*(\d{1,2}:\d{2})?/);
+      /* v56: cooldown — don't fight the status writer in a
+         textContent ping-pong that retriggers observers */
+      if (m && t !== 'متزامن' + (m[1] ? ' ' + m[1] : '') &&
+          Date.now() - (el.__synergyShortAt || 0) > 10000) {
+        el.__synergyShortAt = Date.now();
+        el.textContent = 'متزامن' + (m[1] ? ' ' + m[1] : '');
+      }
+    }
+    function scan() {
+      if (window.__synergyModalBusy &&
+          window.__synergyModalBusy()) return;
+      if (!repMode()) return;
+      var modal = document.getElementById('orderHistoryModal');
+      if (!modal || !modal.classList.contains('active')) return;
+      injectStyle();
+      if (!modal.querySelector('.synergy-log-tools-btn')) {
+        var top = modal.querySelector('.modal-top');
+        if (top) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'synergy-log-tools-btn';
+          b.textContent = '⋯ المزيد';
+          b.title = 'المزيد: فترة، تصدير، نسخ، مسح';
+          b.addEventListener('click', function () {
+            modal.classList.toggle('synergy-tools-open');
+          });
+          top.appendChild(b);
+        }
+      }
+      shortenSync(modal);
+    }
+    /* v54/v55: owner device still «ما كبرت» / «لسعتو 3 صفوف... قلنالك
+       2 وكبار». Photo device is tablet-width: v54 guard was phone-only
+       (<=640) so tablet kept older guard's 3 cols (641-899) / 4 cols
+       (900-1400). Inline !important beats every stylesheet rule, so
+       phone (<=640, image 185px) AND tablet (641-1200, image 250px)
+       get exactly 2/row + big image regardless of cascade/saved size.
+       Desktop >1200 untouched: our inline props removed there.
+       Re-applied on rerender (MutationObserver), resize, slow interval;
+       style element re-injected if removed. No reload, no data. */
+    function setImp(el, prop, val) {
+      if (el.style.getPropertyValue(prop) !== val ||
+          el.style.getPropertyPriority(prop) !== 'important') {
+        el.style.setProperty(prop, val, 'important');
+      }
+    }
+    function applyCards() {
+      /* v56: log open = catalog hidden behind modal; touching
+         169 cards every mutation/3s only costs reflow while
+         owner flips the log. Defer until modal closes. */
+      if (window.__synergyModalOpen &&
+          window.__synergyModalOpen()) return;
+      injectStyle();
+      var phone = false, big = false;
+      try {
+        phone = window.matchMedia('(max-width:640px)').matches;
+        big = window.matchMedia('(max-width:1200px)').matches;
+      } catch (_) {
+        phone = window.innerWidth <= 640;
+        big = window.innerWidth <= 1200;
+      }
+      var imgH = phone ? '185px' : '250px';
+      var gap = phone ? '10px' : '14px';
+      var grids = document.querySelectorAll(
+        '.catalog-grid:not(.xl-feed-view):not(.list-view)');
+      for (var g = 0; g < grids.length; g++) {
+        var grid = grids[g];
+        if (big) {
+          setImp(grid, 'grid-template-columns', 'repeat(2,minmax(0,1fr))');
+          setImp(grid, 'gap', gap);
+          setImp(grid, 'padding', gap);
+          if (grid.getAttribute('data-synergy-cards') !== 'v55') grid.setAttribute('data-synergy-cards', 'v55');
+        } else if (grid.getAttribute('data-synergy-cards')) {
+          grid.style.removeProperty('grid-template-columns');
+          grid.style.removeProperty('gap');
+          grid.style.removeProperty('padding');
+          grid.removeAttribute('data-synergy-cards');
+        }
+        var stages = grid.querySelectorAll('.card-hero-image-stage');
+        for (var i = 0; i < stages.length; i++) {
+          var st = stages[i];
+          var img = st.querySelector('.product-hero-img,img');
+          if (big) {
+            setImp(st, 'height', imgH);
+            setImp(st, 'min-height', imgH);
+            setImp(st, 'max-height', imgH);
+            setImp(st, 'padding', '0px');
+            if (st.getAttribute('data-synergy-cards') !== 'v55') st.setAttribute('data-synergy-cards', 'v55');
+            if (img) {
+              setImp(img, 'height', '100%');
+              setImp(img, 'width', '100%');
+              setImp(img, 'object-fit', 'contain');
+              if (img.getAttribute('data-synergy-cards') !== 'v55') img.setAttribute('data-synergy-cards', 'v55');
+            }
+          } else if (st.getAttribute('data-synergy-cards')) {
+            st.style.removeProperty('height');
+            st.style.removeProperty('min-height');
+            st.style.removeProperty('max-height');
+            st.style.removeProperty('padding');
+            st.removeAttribute('data-synergy-cards');
+            if (img && img.getAttribute('data-synergy-cards')) {
+              img.style.removeProperty('height');
+              img.style.removeProperty('width');
+              img.style.removeProperty('object-fit');
+              img.removeAttribute('data-synergy-cards');
+            }
+          }
+        }
+      }
+    }
+    injectStyle(); /* card CSS must reach customers too; modal rules stay modal-scoped */
+    applyCards();
+    var queued = false;
+    function queue() {
+      if (queued) return; queued = true;
+      window.setTimeout(function () {
+        queued = false; applyCards(); scan();
+      }, 150);
+    }
+    try {
+      new MutationObserver(queue).observe(document.documentElement,
+        { childList: true, subtree: true });
+    } catch (_) {}
+    window.setInterval(queue, 8000); /* v57 throttle */
+    try { window.addEventListener('resize', queue); } catch (_) {}
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', queue);
+    }
+    window.__synergyLogV51 = { scan: scan, repMode: repMode };
+    window.__synergyCardsV55 = { apply: applyCards };
+    window.__synergyCardsV54 = window.__synergyCardsV55;
+  } catch (_) { /* never break the storefront */ }
+})();
+/* === order-log mobile simplify v51 end === */
+
+/* === order-log speed v57 (owner «ليش صار كتير بطيء السجل؟») ===
+   Cause: shell renders ALL 256+ orders (each ~7 buttons) in one
+   innerHTML + company breakdown over all; browser then lays out
+   /paints the whole tall list on open and every scroll frame,
+   while several whole-document guards rescanned every 3-4s.
+   Fix (rep log only, data/counts/totals untouched):
+   1) content-visibility:auto on cards — offscreen cards skip
+      layout/paint until scrolled near.
+   2) Show first 30 cards, «عرض المزيد» +30 per tap. Hidden
+      cards stay in DOM (search/counts/banner from shell stay
+      correct); day groups with no visible card hide too.
+      Limit resets when list signature (count+search+tab) changes.
+   3) Summary cached + log guard intervals throttled (above);
+      catalog image/status scans skip while log open (above).
+   No deletion, تم الطلب intact, no auto-reload. */
+(function () {
+  try {
+    var PAGE = 30, limit = PAGE, lastSig = '';
+    var st = document.createElement('style');
+    st.id = 'synergyLogSpeedStyle';
+    st.textContent = [
+      '#orderHistoryListContainer .history-card{content-visibility:auto;contain-intrinsic-size:auto 190px}',
+      '#orderHistoryListContainer .history-invoice-img-wrap{content-visibility:auto;contain-intrinsic-size:auto 420px}',
+      '.synergy-log-more-cards{display:block;width:100%;min-height:52px;border:0;border-radius:14px;background:#059669;color:#fff;font:inherit;font-size:1.05rem;font-weight:900;cursor:pointer;margin:14px 0}',
+      '.synergy-card-hidden57{display:none !important}'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(st);
+    function repMode() {
+      try {
+        return typeof isCustomerMode !== 'undefined' &&
+          isCustomerMode === false;
+      } catch (_) { return false; }
+    }
+    function apply() {
+      if (!repMode()) return;
+      var modal = document.getElementById('orderHistoryModal');
+      if (!modal || !modal.classList.contains('active')) return;
+      var list = document.getElementById('orderHistoryListContainer');
+      if (!list) return;
+      var cards = list.querySelectorAll('.history-card');
+      var search = document.getElementById('orderHistorySearchInput');
+      var tab = modal.querySelector('.history-tab-btn.active,' +
+        '.history-tab-btn[aria-selected="true"]');
+      var sig = cards.length + '|' +
+        (search ? search.value : '') + '|' +
+        (tab ? tab.textContent.trim() : '');
+      if (sig !== lastSig) { lastSig = sig; limit = PAGE; }
+      var writes = 0;
+      for (var i = 0; i < cards.length; i++) {
+        var hide = i >= limit;
+        var has = cards[i].classList.contains('synergy-card-hidden57');
+        if (hide && !has) { cards[i].classList.add('synergy-card-hidden57'); writes++; }
+        else if (!hide && has) { cards[i].classList.remove('synergy-card-hidden57'); writes++; }
+      }
+      /* hide day groups whose cards are all beyond the limit */
+      list.querySelectorAll('.history-day-group').forEach(function (g) {
+        var vis = g.querySelector(
+          '.history-card:not(.synergy-card-hidden57)');
+        var hideG = !vis && g.querySelector('.history-card');
+        var hasG = g.classList.contains('synergy-card-hidden57');
+        if (hideG && !hasG) { g.classList.add('synergy-card-hidden57'); writes++; }
+        else if (!hideG && hasG) { g.classList.remove('synergy-card-hidden57'); writes++; }
+      });
+      var btn = list.querySelector(':scope > .synergy-log-more-cards');
+      var remaining = cards.length - limit;
+      if (remaining > 0) {
+        if (!btn) {
+          btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'synergy-log-more-cards';
+          btn.addEventListener('click', function () {
+            limit += PAGE; apply();
+          });
+          list.appendChild(btn); writes++;
+        }
+        var label = 'عرض المزيد (' + remaining + ' طلب)';
+        if (btn.textContent !== label) { btn.textContent = label; writes++; }
+      } else if (btn) { btn.remove(); writes++; }
+      return writes;
+    }
+    var queued = false;
+    function queue() {
+      if (queued) return; queued = true;
+      window.setTimeout(function () { queued = false; apply(); }, 60);
+    }
+    try {
+      new MutationObserver(queue).observe(document.documentElement,
+        { childList: true, subtree: true });
+    } catch (_) {}
+    window.setInterval(queue, 8000);
+    window.__synergyLogSpeed = { apply: apply, page: PAGE };
+  } catch (_) {}
+})();
+/* === order-log speed v57 end === */
+
+/* === route prep list v59 (rep only) ===
+   Aggregate today's تم الطلب quantities per item for loading.
+   One stable button+panel in log modal, signature-gated zero
+   writes when unchanged, no writes while scrolling. */
+(function () {
+  try {
+    function repMode(){try{return typeof isCustomerMode!=='undefined'&&isCustomerMode===false;}catch(_){return false;}}
+    function day(ts){try{return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Damascus',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(ts));}catch(_){return new Date(ts).toDateString();}}
+    function ts(o){var t=Number(o&&o.timestamp);if(t>0)return t;var m=String((o&&o.id)||'').match(/^ord_(\d{13})/);return m?Number(m[1]):(Date.parse((o&&o.createdAt)||'')||0);}
+    function aggregate(list,now){
+      var today=day(now||Date.now()),byId={},map={},orders=0;
+      (list||[]).forEach(function(o){if(!o||!o.isCompleted)return;var t=ts(o);if(!t||day(t)!==today)return;var id=String(o.id!=null?o.id:t);if(byId[id])return;byId[id]=1;orders++;
+        (Array.isArray(o.items)?o.items:[]).forEach(function(i){var q=Number(i&&(i.orderedQty!=null?i.orderedQty:i.qty))||0;var n=String((i&&i.name)||'').trim();if(!n||q<=0)return;map[n]=(map[n]||0)+q;});});
+      var rows=Object.keys(map).map(function(n){return{name:n,qty:map[n]};}).sort(function(a,b){return b.qty-a.qty||a.name.localeCompare(b.name,'ar');});
+      return{orders:orders,rows:rows,pieces:rows.reduce(function(s,r){return s+r.qty;},0)};
+    }
+    function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+    function apply(){
+      if(!repMode())return 0;
+      if(window.__synergyModalBusy&&window.__synergyModalBusy())return 0;
+      var modal=document.getElementById('orderHistoryModal');
+      if(!modal||!modal.classList.contains('active'))return 0;
+      var host=modal.querySelector('.modal-box,.modal-content')||modal;
+      var list=[];try{if(typeof ordersHistoryList!=='undefined'&&Array.isArray(ordersHistoryList))list=ordersHistoryList;}catch(_){}
+      var agg=aggregate(list),sig=agg.orders+'|'+agg.pieces+'|'+agg.rows.map(function(r){return r.name+':'+r.qty;}).join(',');
+      var box=host.querySelector(':scope > .synergy-prep');
+      if(box&&box.__sig59===sig)return 0;
+      var writes=0;
+      if(!box){box=document.createElement('div');box.className='synergy-prep';box.style.cssText='direction:rtl;margin:8px 0';
+        var sum=host.querySelector(':scope > .synergy-log-summary');
+        if(sum&&sum.nextSibling)host.insertBefore(box,sum.nextSibling);else host.insertBefore(box,host.firstChild);writes++;}
+      var open=box.__open59?'block':'none';
+      var html='<button type="button" class="synergy-prep-btn" style="width:100%;min-height:48px;border:0;border-radius:12px;background:#0f766e;color:#fff;font:inherit;font-weight:900;cursor:pointer">🧺 قائمة التحضير — تم الطلب اليوم ('+agg.orders+' طلب · '+agg.rows.length+' صنف)</button>'+
+        '<div class="synergy-prep-panel" style="display:'+open+';background:rgba(15,118,110,.12);border-radius:12px;padding:10px;margin-top:6px">'+
+        (agg.rows.length?agg.rows.map(function(r,i){return '<div style="display:flex;justify-content:space-between;padding:5px 2px;border-bottom:1px solid rgba(148,163,184,.25)"><span>'+(i+1)+'. '+esc(r.name)+'</span><b>× '+r.qty+'</b></div>';}).join(''):'<div>لا طلبات خالصة اليوم بعد</div>')+
+        '<button type="button" class="synergy-prep-copy" style="width:100%;min-height:44px;margin-top:8px;border:0;border-radius:12px;background:#fff;color:#065f46;font:inherit;font-weight:900;cursor:pointer">📋 انسخ قائمة التحضير</button></div>';
+      box.__sig59=sig;
+      if(box.__html59!==html){box.__html59=html;box.innerHTML=html;writes++;
+        box.querySelector('.synergy-prep-btn').addEventListener('click',function(){box.__open59=!box.__open59;box.__sig59=null;apply();});
+        box.querySelector('.synergy-prep-copy').addEventListener('click',function(){
+          var txt='🧺 قائمة تحضير سينرجي — '+day(Date.now())+'\n'+agg.rows.map(function(r,i){return (i+1)+'. '+r.name+' × '+r.qty;}).join('\n');
+          if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(txt);
+          try{if(typeof showToast==='function')showToast('📋 اننسخت قائمة التحضير');}catch(_){}
+        });}
+      return writes;
+    }
+    var q=false;function queue(){if(q)return;q=true;window.setTimeout(function(){q=false;apply();},120);}
+    try{new MutationObserver(queue).observe(document.documentElement,{childList:true,subtree:true});}catch(_){}
+    window.setInterval(queue,10000);
+    window.__synergyPrep={apply:apply,aggregate:aggregate};
+  }catch(_){}
+})();
+/* === route prep list v59 end === */
+
+/* === invoice save name+phone v60 (rep only) ===
+   v59 bug: guard was !getElementById('invCustomerPhoneInput'),
+   but the shell already owns a hidden #invCustomerPhoneInput in
+   the invoice modal, so the drawer field was NEVER injected
+   (prep list injected fine — different host/guard).
+   v60: own id synergyRepPhoneInput inside the drawer, synced to
+   activeInvoiceCustomerPhone + shell field; name+phone both
+   forced visible in rep drawer (created if shell rerender drops
+   them), removed in customer mode. Stable: existing nodes kept,
+   repeat apply = zero writes. */
+(function () {
+  try {
+    function repMode(){try{return typeof isCustomerMode!=='undefined'&&isCustomerMode===false;}catch(_){return false;}}
+    function cleanPhone(v){return String(v||'').replace(/[^\d+]/g,'').slice(0,20);}
+    function show(el){var w=0;
+      if(el.style.getPropertyValue('display')!=='block'||el.style.getPropertyPriority('display')!=='important'){el.style.setProperty('display','block','important');w++;}
+      if(el.style.getPropertyValue('visibility')!=='visible'){el.style.setProperty('visibility','visible','important');w++;}
+      if(el.hidden){el.hidden=false;w++;}
+      return w;}
+    function apply(){
+      var drawer=document.getElementById('quickCartDrawer');
+      if(!repMode()){
+        var stale=document.querySelectorAll('.synergy-rep-save-fields');
+        stale.forEach(function(n){n.remove();});
+        return stale.length;
+      }
+      if(!drawer)return 0;var writes=0;
+      var name=drawer.querySelector('#currentOrderNameInput');
+      var host=drawer.querySelector('.order-name-box')||
+        (name&&name.parentNode)||drawer;
+      var wrap=drawer.querySelector(':scope .synergy-rep-save-fields')||
+        host.querySelector('.synergy-rep-save-fields');
+      if(!wrap){
+        wrap=document.createElement('div');
+        wrap.className='synergy-rep-save-fields';
+        wrap.style.cssText='direction:rtl;margin:8px 0';
+        wrap.innerHTML=
+          (name?'':'<label style="display:block;font-weight:800;margin:8px 0 4px">اسم الزبون أو المحل</label>'+
+            '<input id="synergyRepNameInput" type="text" autocomplete="name" placeholder="اكتب الاسم…" style="width:100%;min-height:48px;border-radius:12px;box-sizing:border-box;padding:8px 12px;font:inherit">')+
+          '<label style="display:block;font-weight:800;margin:8px 0 4px">رقم الهاتف (اختياري)</label>'+
+          '<input id="synergyRepPhoneInput" type="tel" inputmode="tel" autocomplete="tel" placeholder="09xxxxxxxx" style="width:100%;min-height:48px;border-radius:12px;box-sizing:border-box;padding:8px 12px;font:inherit">';
+        host.appendChild(wrap);writes++;
+        var phone=wrap.querySelector('#synergyRepPhoneInput');
+        try{phone.value=sessionStorage.getItem('synergyInvoicePhone')||'';}catch(_){}
+        var syncPhone=function(){var v=cleanPhone(phone.value);
+          try{window.activeInvoiceCustomerPhone=v;}catch(_){}
+          var shell=document.getElementById('invCustomerPhoneInput');
+          if(shell&&shell!==phone&&shell.value!==v)shell.value=v;
+          try{sessionStorage.setItem('synergyInvoicePhone',v);}catch(_){}};
+        phone.addEventListener('input',syncPhone);syncPhone();
+        var repName=wrap.querySelector('#synergyRepNameInput');
+        if(repName){
+          var syncName=function(){var v=repName.value.trim();
+            try{window.currentOrderName=v;}catch(_){}
+            var inv=document.getElementById('invCustomerNameInput');
+            if(inv&&inv.value!==v)inv.value=v;};
+          repName.addEventListener('input',syncName);
+        }
+      }
+      writes+=show(wrap);
+      if(name)writes+=show(name);
+      var p2=wrap.querySelector('#synergyRepPhoneInput');
+      if(p2)writes+=show(p2);
+      /* show phone in log cards, once per card */
+      var modal=document.getElementById('orderHistoryModal');
+      if(modal&&modal.classList.contains('active')&&!(window.__synergyModalBusy&&window.__synergyModalBusy())){
+        var list=[];try{if(typeof ordersHistoryList!=='undefined'&&Array.isArray(ordersHistoryList))list=ordersHistoryList;}catch(_){ }
+        var byName={};list.forEach(function(o){var p=o&&(o._syncPhone||o.phone||o.customer_phone);var n=String((o&&o.name)||'').trim();
+          if(p&&n&&!byName[n])byName[n]=cleanPhone(p);});
+        modal.querySelectorAll('#orderHistoryListContainer .history-card').forEach(function(card){
+          if(card.__phone60)return;card.__phone60=1;
+          var txt=card.textContent||'';
+          Object.keys(byName).forEach(function(n){if(txt.indexOf(n)!==-1&&txt.indexOf(byName[n])===-1){
+            var d=document.createElement('div');d.className='synergy-order-phone';
+            d.style.cssText='direction:ltr;text-align:right;opacity:.85;font-size:.85rem;margin-top:4px';
+            d.textContent='📞 '+byName[n];card.appendChild(d);writes++;}});
+        });
+      }
+      return writes;
+    }
+    var q=false;function queue(){if(q)return;q=true;window.setTimeout(function(){q=false;apply();},60);}
+    try{new MutationObserver(queue).observe(document.documentElement,{childList:true,subtree:true});}catch(_){}
+    window.setInterval(queue,5000);
+    apply();
+    window.__synergyInvoicePhone={apply:apply,cleanPhone:cleanPhone};
+  }catch(_){}
+})();
+/* === invoice save name+phone v60 end === */
+
+
+/* === order-log narrow containment + items stabilizer v60 ===
+   (2) Narrow viewport: invoice card overflowed left, clipping
+   $/digits/date. Cause: shell card/table/flex children keep
+   min-content width (long $/date strings, fixed table) wider
+   than modal-box; RTL pushes overflow to the left edge.
+   Fix: rep-log-scoped containment only (body not customer-mode,
+   #orderHistoryModal): border-box, max-width:100%, min-width:0,
+   wrap anywhere, fixed table layout, media capped.
+   (3) Deep completed order ⋯ -> الأصناف jumped/re-windowed:
+   shell rerenders list; expanded state lost, >30 cards painted
+   then re-hidden (v57 debounce, fixed above), scroll height
+   collapsed. Fix: on الأصناف click record card index + its
+   viewport offset + scroller; keep window covering that index,
+   re-expand same-index card after rerender, restore scroll so
+   the card stays put. Order/data untouched, no reload. */
+(function () {
+  try {
+    var st=document.createElement('style');st.id='synergyLogV60Style';
+    var R='html body:not(.customer-mode) #orderHistoryModal';
+    st.textContent=[
+      R+' .modal-box,'+R+' .modal-content{max-width:96vw !important;box-sizing:border-box !important;overflow-x:hidden !important}',
+      R+' #orderHistoryListContainer,'+R+' .history-day-group,'+R+' .history-card,'+R+' .synergy-order-card{max-width:100% !important;box-sizing:border-box !important;min-width:0 !important;overflow-x:hidden !important}',
+      R+' .history-card *{max-width:100% !important;box-sizing:border-box !important;min-width:0 !important;overflow-wrap:anywhere !important;word-break:break-word !important}',
+      R+' .history-card table{width:100% !important;table-layout:fixed !important}',
+      R+' .history-card img{max-width:100% !important;height:auto !important}',
+      R+' .history-card [style*="display:flex"],'+R+' .history-card [style*="display: flex"]{flex-wrap:wrap !important}',
+      R+' .history-card.synergy-expanded{content-visibility:visible !important}',
+      '@media (max-width:640px){'+R+' .modal-box{width:96vw !important;padding-inline:8px !important}'+
+        R+' .history-card{padding-inline:8px !important;font-size:.92rem !important}}'
+    ].join('\n');
+    (document.head||document.documentElement).appendChild(st);
+
+    function scrollerOf(el){
+      var n=el;
+      while(n&&n!==document.body){
+        try{var cs=getComputedStyle(n);
+          if(/(auto|scroll)/.test(cs.overflowY)&&n.scrollHeight>n.clientHeight)return n;
+        }catch(_){}
+        n=n.parentElement;
+      }
+      return document.scrollingElement||document.documentElement;
+    }
+    var pending=null;
+    document.addEventListener('click',function(ev){
+      try{
+        var btn=ev.target&&ev.target.closest?ev.target.closest('button,a'):null;
+        if(!btn)return;
+        var modal=document.getElementById('orderHistoryModal');
+        if(!modal||!modal.contains(btn))return;
+        if((btn.textContent||'').indexOf('الأصناف')===-1)return;
+        var list=document.getElementById('orderHistoryListContainer');
+        var card=btn.closest('.history-card');
+        if(!list||!card)return;
+        var cards=Array.prototype.slice.call(list.querySelectorAll('.history-card'));
+        var idx=cards.indexOf(card);
+        var sc=scrollerOf(card);
+        pending={idx:idx,sc:sc,top:card.getBoundingClientRect().top,
+          scrollTop:sc?sc.scrollTop:0,at:Date.now()};
+        if(window.__synergyLogSpeed&&window.__synergyLogSpeed.ensureVisible&&idx>=0)
+          window.__synergyLogSpeed.ensureVisible(idx);
+        var restore=function(){
+          if(!pending)return;
+          var l=document.getElementById('orderHistoryListContainer');
+          if(!l)return;
+          var cs=l.querySelectorAll('.history-card');
+          var c=cs[pending.idx];
+          if(!c)return;
+          if(window.__synergyLogSpeed&&window.__synergyLogSpeed.ensureVisible)
+            window.__synergyLogSpeed.ensureVisible(pending.idx);
+          if(!c.classList.contains('synergy-expanded'))
+            c.classList.add('synergy-expanded');
+          var delta=c.getBoundingClientRect().top-pending.top;
+          if(pending.sc&&Math.abs(delta)>1)pending.sc.scrollTop+=delta;
+        };
+        if('requestAnimationFrame' in window)
+          requestAnimationFrame(function(){requestAnimationFrame(restore);});
+        window.setTimeout(restore,150);
+        window.setTimeout(function(){restore();pending=null;},450);
+      }catch(_){}
+    },true);
+    window.__synergyLogV60={scrollerOf:scrollerOf};
+  }catch(_){}
+})();
+/* === order-log v60 end === */
+
+
+/* === order-log compact header v61 (look only, narrow widths) ===
+   Labels the ⋯ buttons, one-line summary, slim collapsible prep bar,
+   one-line title, hides duplicate hint, tighter sync line and bottom.
+   CSS only: no handler, data, storage, export or message change.
+   Goal: order list gets at least 55% of the screen height. */
+(function () {
+  try {
+    if (document.getElementById('synergyLogCompactV61Style')) return;
+    var st = document.createElement('style');
+    st.id = 'synergyLogCompactV61Style';
+    st.textContent = [
+      '@media (max-width:700px){',
+      '#orderHistoryModal .modal-top{flex-wrap:nowrap !important;align-items:center !important;gap:6px !important;margin-bottom:4px !important}',
+      '#orderHistoryModal .modal-top>div:first-child{flex:1 1 auto !important;min-width:0 !important}',
+      '#orderHistoryModal .modal-top>div:last-child{flex:0 0 auto !important;flex-wrap:nowrap !important;gap:6px !important}',
+      '#orderHistoryModal #orderHistoryModalMainTitle{white-space:nowrap !important;overflow:hidden !important;text-overflow:ellipsis !important;font-size:.95rem !important;line-height:1.3 !important}',
+      '#orderHistoryModal .modal-top>div:first-child>div:last-child{min-width:0 !important}',
+      '#orderHistoryModal .synergy-log-tools-btn{min-height:40px !important;padding:6px 10px !important;white-space:nowrap !important}',
+      '#orderHistoryModal .synergy-log-summary{display:flex !important;flex-wrap:wrap !important;align-items:center !important;gap:6px !important;padding:6px 8px !important;margin:6px 0 !important;border-radius:12px !important}',
+      '#orderHistoryModal .synergy-log-summary.open{flex-wrap:wrap !important}',
+      '#orderHistoryModal .synergy-log-summary>b{font-size:.8rem !important;line-height:1.3 !important;white-space:nowrap !important;flex:0 0 auto !important}',
+      '#orderHistoryModal .synergy-log-summary .synergy-log-more{min-height:40px !important;padding:4px 10px !important;font-size:.78rem !important;border-radius:10px !important;border:0 !important;background:#fff !important;color:#065f46 !important;font-weight:900 !important;flex:0 0 auto !important;white-space:nowrap !important}',
+      '#orderHistoryModal .synergy-log-summary .nums{display:flex !important;flex-wrap:nowrap !important;gap:4px !important;margin:0 !important;flex:1 1 auto !important;overflow-x:auto !important}',
+      '#orderHistoryModal .synergy-log-summary .num{padding:3px 6px !important;min-width:0 !important;border-radius:8px !important;white-space:nowrap !important;flex:0 0 auto !important}',
+      '#orderHistoryModal .synergy-log-summary .num b{display:inline !important;font-size:.85rem !important;line-height:1.2 !important}',
+      '#orderHistoryModal .synergy-log-summary .num span{display:inline !important;font-size:.66rem !important;margin-inline-start:3px !important}',
+      '#orderHistoryModal .synergy-log-summary .acts{width:100% !important;margin-top:4px !important}',
+      '#orderHistoryModal .synergy-log-summary .cloud{width:100% !important}',
+      '#orderHistoryModal .synergy-prep{margin:4px 0 !important}',
+      '#orderHistoryModal .synergy-prep-btn{min-height:36px !important;height:36px !important;padding:4px 10px !important;font-size:.82rem !important;border-radius:10px !important;white-space:nowrap !important;overflow:hidden !important;text-overflow:ellipsis !important}',
+      '#orderHistoryModal .synergy-prep-panel{max-height:32vh !important;overflow:auto !important;margin-top:4px !important;padding:8px !important}',
+      '#orderHistoryModal .synergy-prep-copy{min-height:40px !important;margin-top:6px !important}',
+      '#orderHistoryModal .synergy-log-hint{display:none !important}',
+      '#orderHistoryModal #synergyHistSyncStatus{font-size:.68rem !important;line-height:1.2 !important;padding:0 !important;margin:0 !important;opacity:.7 !important}',
+      '#orderHistoryModal .history-tabs-switcher{margin:6px 0 !important}',
+      '#orderHistoryModal .history-tab-btn{min-height:42px !important}',
+      '#orderHistoryModal .modal-box{padding-top:8px !important;padding-bottom:8px !important}',
+      '#orderHistoryModal .modal-body-content{padding:8px 10px !important}',
+      '#orderHistoryModal .modal-bottom{padding:6px 10px !important;gap:6px !important}',
+      '#orderHistoryModal .modal-bottom button{min-height:42px !important}',
+      '#orderHistoryListContainer .synergy-more-one{min-height:44px !important}',
+      '}'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(st);
+  } catch (_) {}
+})();
+/* === order-log compact header v61 end === */
+
+
+/* === order clarity v65 (owner-approved preview 2026-12-18) ===
+   Customers did not know where to tap to order. Customer mode only:
+   a big green «➕ أضف علبة/قطعة للطلب» button under every empty
+   card (label follows the selected price column), the −/+ stepper
+   takes its place after the first add, an instant «انضافت للطلب ✓»
+   toast + light vibration, a fixed bottom bar «🛒 سلتك: … — $
+   — أكمل الطلب» opening the same cart drawer, and a 3-step guide
+   above the products on first visit only (✕ closes it for good).
+   No names/prices/hidden items touched; cart stays name-only,
+   dollar-only, same green WhatsApp send button inside the drawer.
+   Rep mode: every injected element is removed. No auto-reload. */
+(function orderClarityV65() {
+  try {
+    if (window.__synergyOrderClarityV65) return;
+    window.__synergyOrderClarityV65 = true;
+    var GUIDE_KEY = 'synergy_order_guide_v65_seen';
+
+    var style = document.createElement('style');
+    style.id = 'synergyOrderClarityV65Style';
+    style.textContent = [
+      '.synergy-add-big{display:none;width:100%;min-height:52px;border:0;border-radius:14px;background:#16a34a;color:#fff;font:inherit;font-size:1.12rem;font-weight:900;cursor:pointer;touch-action:manipulation;margin-top:8px;box-shadow:0 6px 18px rgba(22,163,74,.35)}',
+      '.synergy-add-big:active{transform:scale(.98)}',
+      'body.customer-mode .product-card.synergy-clarity-empty .synergy-add-big{display:block}',
+      'body.customer-mode .product-card.synergy-clarity-empty .stepper-bar{display:none !important}',
+      '#synergyAddedToast{position:fixed;top:calc(env(safe-area-inset-top,0px) + 70px);inset-inline-start:50%;transform:translateX(50%) translateY(-8px);z-index:10004;background:#16a34a;color:#fff;font-weight:900;font-size:1rem;padding:10px 22px;border-radius:999px;box-shadow:0 10px 28px rgba(22,163,74,.5);opacity:0;pointer-events:none;transition:opacity .22s ease,transform .22s ease;direction:rtl;white-space:nowrap}',
+      '#synergyAddedToast.show{opacity:1;transform:translateX(50%) translateY(0)}',
+      '#synergyCartBarV65{position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 12px);inset-inline:12px;z-index:96;border:1.5px solid #22c55e;border-radius:16px;background:#14532d;color:#fff;font:inherit;font-weight:900;font-size:1.05rem;padding:15px 14px;text-align:center;cursor:pointer;touch-action:manipulation;box-shadow:0 12px 32px rgba(0,0,0,.45);display:none;direction:rtl}',
+      '#synergyCartBarV65:active{transform:scale(.99)}',
+      'body.customer-mode.synergy-clarity-has-items #synergyCartBarV65{display:block}',
+      'body.customer-mode.synergy-clarity-has-items #mainCartFloatingBar{display:none !important}',
+      'body.synergy-overlay-open #synergyCartBarV65{opacity:0 !important;pointer-events:none !important}',
+      '#synergyOrderGuideV65{margin:10px 12px 4px;background:#172554;border:1.5px solid #3b82f6;border-radius:14px;padding:12px 14px;font-size:.95rem;line-height:1.9;color:#dbeafe;direction:rtl;position:relative}',
+      '#synergyOrderGuideV65 b{color:#fff}',
+      '#synergyOrderGuideV65 .synergy-guide-close{position:absolute;top:6px;inset-inline-end:8px;background:none;border:0;color:#93c5fd;font-size:1.15rem;font-weight:900;cursor:pointer;padding:6px 10px;touch-action:manipulation}',
+      'body:not(.customer-mode) #synergyOrderGuideV65{display:none !important}'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(style);
+
+    function isCustomer() {
+      try {
+        if (typeof isCustomerMode !== 'undefined') return Boolean(isCustomerMode);
+      } catch (_) {}
+      return !document.body || document.body.classList.contains('customer-mode');
+    }
+    function guideSeen() {
+      try { if (window.localStorage.getItem(GUIDE_KEY)) return true; } catch (_) {}
+      try {
+        return document.cookie.split(';').some(function (part) {
+          return part.trim().indexOf(GUIDE_KEY + '=') === 0;
+        });
+      } catch (_) { return false; }
+    }
+    function markGuideSeen() {
+      try { window.localStorage.setItem(GUIDE_KEY, '1'); } catch (_) {}
+      try {
+        document.cookie = GUIDE_KEY + '=1; max-age=31536000; path=/; SameSite=Lax';
+      } catch (_) {}
+    }
+
+    var toast = null, toastTimer = null;
+    function showAdded() {
+      if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'synergyAddedToast';
+        toast.textContent = 'انضافت للطلب ✓';
+        document.body.appendChild(toast);
+      }
+      toast.classList.add('show');
+      try { if (navigator.vibrate) navigator.vibrate(30); } catch (_) {}
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 1600);
+    }
+
+    var bar = null;
+    function ensureBar() {
+      if (bar && document.body.contains(bar)) return bar;
+      bar = document.createElement('button');
+      bar.type = 'button';
+      bar.id = 'synergyCartBarV65';
+      bar.setAttribute('aria-label', 'أكمل الطلب وافتح السلة');
+      bar.addEventListener('click', function () {
+        try {
+          if (typeof openQuickCartDrawer === 'function') openQuickCartDrawer();
+        } catch (_) {}
+      });
+      document.body.appendChild(bar);
+      return bar;
+    }
+    function updateBar() {
+      var badge = document.getElementById('footerSelectedSpeciesBadge');
+      var count = badge ? parseInt(badge.textContent, 10) || 0 : 0;
+      var totalEl = document.getElementById('hubTotalUSD');
+      var total = totalEl ? totalEl.textContent.trim() : '$0.00';
+      var has = isCustomer() && count > 0;
+      document.body.classList.toggle('synergy-clarity-has-items', has);
+      if (has) {
+        var barText = '🛒 سلتك: ' + count + (count === 1 ? ' مادة' : ' مواد') +
+          ' — ' + total + ' — أكمل الطلب ←';
+        var barEl = ensureBar();
+        if (barEl.textContent !== barText) barEl.textContent = barText;
+      }
+    }
+
+    function ensureGuide() {
+      if (!isCustomer() || guideSeen()) return;
+      if (document.getElementById('synergyOrderGuideV65')) return;
+      var grid = document.getElementById('productsGrid');
+      if (!grid || !grid.parentNode) return;
+      var guide = document.createElement('div');
+      guide.id = 'synergyOrderGuideV65';
+      guide.innerHTML =
+        '<button type="button" class="synergy-guide-close" aria-label="إغلاق الإرشاد">✕</button>' +
+        '<b>الطلب بـ٣ خطوات:</b><br>' +
+        '١- اكبس «أضف» تحت المادة<br>' +
+        '٢- كمّل اختيار موادك<br>' +
+        '٣- اكبس الشريط الأخضر تحت وابعت واتساب';
+      guide.querySelector('.synergy-guide-close')
+        .addEventListener('click', function () {
+          markGuideSeen();
+          guide.remove();
+        });
+      grid.parentNode.insertBefore(guide, grid);
+    }
+
+    function cardQty(card) {
+      if (card.classList.contains('has-order')) return 1;
+      var input = card.querySelector('.input-qty-box');
+      var value = input ? parseFloat(input.value) : 0;
+      return isNaN(value) ? 0 : value;
+    }
+    function cardMode(card) {
+      var box = card.querySelector('.price-col-box');
+      return box && box.classList.contains('active-unit-col') ? 'box' : 'piece';
+    }
+    function unitLabel(card, mode) {
+      if (mode === 'piece') return 'قطعة';
+      var tag = card.querySelector('.stepper-unit-tag');
+      var label = tag ? tag.textContent.trim() : 'علبة';
+      return label || 'علبة';
+    }
+
+    function scanCards() {
+      var customer = isCustomer();
+      var cards = document.querySelectorAll('.product-card[id^="card-p-"]');
+      cards.forEach(function (card) {
+        var id = card.id.slice('card-p-'.length);
+        var existing = card.querySelector(':scope .synergy-add-big');
+        if (!customer) {
+          card.classList.remove('synergy-clarity-empty');
+          if (existing) existing.remove();
+          return;
+        }
+        var qty = cardQty(card);
+        card.classList.toggle('synergy-clarity-empty', qty <= 0);
+        if (qty > 0) {
+          if (existing) existing.remove();
+          return;
+        }
+        var controls = card.querySelector('.controls-block');
+        var stepper = card.querySelector('.stepper-bar');
+        if (!controls || !stepper) return;
+        var mode = cardMode(card);
+        var label = '➕ أضف ' + unitLabel(card, mode) + ' للطلب';
+        if (!existing) {
+          existing = document.createElement('button');
+          existing.type = 'button';
+          existing.className = 'synergy-add-big';
+          existing.addEventListener('click', function (event) {
+            event.stopPropagation();
+            var currentMode = cardMode(card);
+            try {
+              if (typeof selectUnitAndAdd === 'function') {
+                selectUnitAndAdd(id, currentMode);
+              } else if (typeof modifyQty === 'function') {
+                modifyQty(id, 1);
+              }
+            } catch (_) {}
+            showAdded();
+            setTimeout(scan, 60);
+          });
+          controls.insertBefore(existing, stepper);
+        }
+        if (existing.textContent !== label) existing.textContent = label;
+      });
+    }
+
+    var scanning = false;
+    function scan() {
+      if (scanning || !document.body) return;
+      scanning = true;
+      try {
+        scanCards();
+        ensureGuide();
+        updateBar();
+        if (!isCustomer()) {
+          document.body.classList.remove('synergy-clarity-has-items');
+          var guide = document.getElementById('synergyOrderGuideV65');
+          if (guide) guide.remove();
+        }
+      } catch (_) {}
+      scanning = false;
+    }
+
+    /* Toast also when the price column itself is tapped to add. */
+    document.addEventListener('click', function (event) {
+      if (!isCustomer()) return;
+      var col = event.target.closest &&
+        event.target.closest('.price-col-unit,.price-col-box');
+      if (col && col.closest('.product-card')) {
+        showAdded();
+        setTimeout(scan, 60);
+      }
+    }, true);
+
+    function boot() {
+      if (!document.body) { setTimeout(boot, 300); return; }
+      scan();
+      var observer = new MutationObserver(function () { scan(); });
+      observer.observe(document.body, { childList: true, subtree: true });
+      setInterval(scan, 1200);
+    }
+    boot();
+  } catch (_) {}
+})();
+/* === order clarity v65 end === */
+
+/* v65 deploy retrigger: Pages Deploy step intermittent failure */
