@@ -2678,11 +2678,13 @@ body.customer-mode .quick-filter-chips-row{display:none !important}
             }
         }
 
-        if (document.readyState === 'loading') {
-            window.addEventListener('DOMContentLoaded', startCatalogAfterPayload, { once: true });
-        } else {
-            startCatalogAfterPayload();
-        }
+        /* v71: render NOW from embedded catalog. Grid + JSON payload are
+           already parsed above this script; waiting for DOMContentLoaded
+           meant waiting for every later parser-blocking script (the
+           594KB supabase-sync.js) to download+execute — on a slow
+           Syrian connection that froze the placeholder forever while
+           the cloud check rendered fine. Sync is async + background. */
+        startCatalogAfterPayload();
         // يتم تحليل بيانات الصور والمواد في Web Worker لتقليل تجميد واجهة الهاتف أثناء الفتح.
 
         function showToast(msg) {
@@ -11671,5 +11673,5 @@ body.customer-mode .quick-filter-chips-row{display:none !important}
     
     </script>
 
-<script src="./supabase-sync.js"></script>
+<script async src="./supabase-sync.js"></script>
 </body></html>

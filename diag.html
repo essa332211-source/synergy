@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>تشخيص سينرجي</title>
+<style>body{font-family:sans-serif;background:#0b1220;color:#fff;padding:20px;line-height:2;font-size:17px}
+.ok{color:#4ade80}.bad{color:#f87171}div{border-bottom:1px solid #333;padding:6px 0}</style>
+</head><body>
+<h2>تشخيص سينرجي</h2>
+<div id="js">⏳ جارٍ الفحص…</div>
+<script>
+(function(){
+  var out=[];
+  function line(t,ok){out.push('<div class="'+(ok?'ok':'bad')+'">'+(ok?'✅ ':'❌ ')+t+'</div>');
+    document.getElementById('js').innerHTML=out.join('');}
+  line('جافاسكربت يعمل',true);
+  line('المتصفح: '+navigator.userAgent,true);
+  try{localStorage.setItem('__diag','1');var v=localStorage.getItem('__diag');
+    localStorage.removeItem('__diag');line('التخزين المحلي يعمل',v==='1');}
+  catch(e){line('التخزين المحلي: '+e.message,false);}
+  try{line('مفاتيح محفوظة: '+localStorage.length,true);}catch(e){}
+  function timed(name,url){
+    var t0=Date.now();
+    fetch(url,{cache:'no-store',headers:{apikey:'sb_publishable_Uz4sLkMCZQACedWAHDoTmg_rSTxwt1e',Authorization:'Bearer sb_publishable_Uz4sLkMCZQACedWAHDoTmg_rSTxwt1e'}}).then(function(r){
+      line(name+': رد '+r.status+' خلال '+((Date.now()-t0)/1000).toFixed(1)+' ثانية',r.ok);
+    }).catch(function(e){
+      line(name+': فشل بعد '+((Date.now()-t0)/1000).toFixed(1)+' ثانية — '+e.message,false);
+    });
+  }
+  timed('الموقع نفسه','./catalog-loader.js?d='+Date.now());
+  timed('ملف المزامنة الكبير','./supabase-sync.js?d='+Date.now());
+  timed('السحابة','https://bxnthcgjqmfsbclgnohc.supabase.co/rest/v1/catalog_state?select=id&id=eq.main');
+  setTimeout(function(){line('انتهى الفحص — ابعت صورة هالشاشة لعيسى',true);},12000);
+})();
+</script></body></html>
